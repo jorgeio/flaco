@@ -1,0 +1,319 @@
+{
+ "encoder": "flac",
+ "commit": "8d45a07",
+ "machine": "aarch64-linux (Linux VM on the Mac mini, 4 cores)",
+ "cc": "gcc 11.4 -O3",
+ "emulated": false,
+ "note": "day-to-day numbers from a VM, not claims; run by hand. Levels 0-8 were measured with the build of df03fdd, which writes the same bytes at those levels (all 72 sizes compared).",
+ "reference": "flac 1.5.0 (Ubuntu 26.04's arm64 package 1.5.0+ds-5, run with its own libc), one thread, --no-padding --no-seektable",
+ "library": {
+  "tracks": 72,
+  "of_them_16_bit": 69,
+  "seconds": 15984,
+  "pcm_bytes": 3308536038,
+  "levels": [
+   {
+    "level": 0,
+    "bytes": 2437788993,
+    "reference": "flac -0",
+    "reference_bytes": 2438186186,
+    "size_vs_reference": 0.99984,
+    "tracks_smaller_than_reference": 72,
+    "files_decoded_by_flac_150_equal_to_source": 72,
+    "frames": 669331,
+    "frames_outside_subset_block_size": 0,
+    "subframes_outside_subset_order": 0,
+    "subframes_outside_subset_partition_order": 0,
+    "predictors_in_16_bit_files_over_the_32_bit_rule": 0,
+    "subframes_in_16_bit_files_with_5_bit_rice_parameters": 0
+   },
+   {
+    "level": 1,
+    "bytes": 2396154525,
+    "reference": "flac -1",
+    "reference_bytes": 2401332799,
+    "size_vs_reference": 0.99784,
+    "tracks_smaller_than_reference": 72,
+    "files_decoded_by_flac_150_equal_to_source": 72,
+    "frames": 669331,
+    "frames_outside_subset_block_size": 0,
+    "subframes_outside_subset_order": 0,
+    "subframes_outside_subset_partition_order": 0,
+    "predictors_in_16_bit_files_over_the_32_bit_rule": 0,
+    "subframes_in_16_bit_files_with_5_bit_rice_parameters": 0
+   },
+   {
+    "level": 2,
+    "bytes": 2392217216,
+    "reference": "flac -2",
+    "reference_bytes": 2397119469,
+    "size_vs_reference": 0.99795,
+    "tracks_smaller_than_reference": 70,
+    "files_decoded_by_flac_150_equal_to_source": 72,
+    "frames": 188271,
+    "frames_outside_subset_block_size": 0,
+    "subframes_outside_subset_order": 0,
+    "subframes_outside_subset_partition_order": 0,
+    "predictors_in_16_bit_files_over_the_32_bit_rule": 0,
+    "subframes_in_16_bit_files_with_5_bit_rice_parameters": 0
+   },
+   {
+    "level": 3,
+    "bytes": 2280603841,
+    "reference": "flac -3",
+    "reference_bytes": 2321291602,
+    "size_vs_reference": 0.98247,
+    "tracks_smaller_than_reference": 71,
+    "files_decoded_by_flac_150_equal_to_source": 72,
+    "frames": 188271,
+    "frames_outside_subset_block_size": 0,
+    "subframes_outside_subset_order": 0,
+    "subframes_outside_subset_partition_order": 0,
+    "predictors_in_16_bit_files_over_the_32_bit_rule": 0,
+    "subframes_in_16_bit_files_with_5_bit_rice_parameters": 0
+   },
+   {
+    "level": 4,
+    "bytes": 2270003237,
+    "reference": "flac -4",
+    "reference_bytes": 2274542524,
+    "size_vs_reference": 0.998,
+    "tracks_smaller_than_reference": 70,
+    "files_decoded_by_flac_150_equal_to_source": 72,
+    "frames": 188271,
+    "frames_outside_subset_block_size": 0,
+    "subframes_outside_subset_order": 0,
+    "subframes_outside_subset_partition_order": 0,
+    "predictors_in_16_bit_files_over_the_32_bit_rule": 0,
+    "subframes_in_16_bit_files_with_5_bit_rice_parameters": 0
+   },
+   {
+    "level": 5,
+    "bytes": 2268779643,
+    "reference": "flac -5",
+    "reference_bytes": 2269881004,
+    "size_vs_reference": 0.99951,
+    "tracks_smaller_than_reference": 67,
+    "files_decoded_by_flac_150_equal_to_source": 72,
+    "frames": 188271,
+    "frames_outside_subset_block_size": 0,
+    "subframes_outside_subset_order": 0,
+    "subframes_outside_subset_partition_order": 0,
+    "predictors_in_16_bit_files_over_the_32_bit_rule": 0,
+    "subframes_in_16_bit_files_with_5_bit_rice_parameters": 0
+   },
+   {
+    "level": 6,
+    "bytes": 2264506032,
+    "reference": "flac -6",
+    "reference_bytes": 2265542908,
+    "size_vs_reference": 0.99954,
+    "tracks_smaller_than_reference": 72,
+    "files_decoded_by_flac_150_equal_to_source": 72,
+    "frames": 188271,
+    "frames_outside_subset_block_size": 0,
+    "subframes_outside_subset_order": 0,
+    "subframes_outside_subset_partition_order": 0,
+    "predictors_in_16_bit_files_over_the_32_bit_rule": 0,
+    "subframes_in_16_bit_files_with_5_bit_rice_parameters": 0
+   },
+   {
+    "level": 7,
+    "bytes": 2256005511,
+    "reference": "flac -7",
+    "reference_bytes": 2256720899,
+    "size_vs_reference": 0.99968,
+    "tracks_smaller_than_reference": 67,
+    "files_decoded_by_flac_150_equal_to_source": 72,
+    "frames": 188271,
+    "frames_outside_subset_block_size": 0,
+    "subframes_outside_subset_order": 0,
+    "subframes_outside_subset_partition_order": 0,
+    "predictors_in_16_bit_files_over_the_32_bit_rule": 0,
+    "subframes_in_16_bit_files_with_5_bit_rice_parameters": 0
+   },
+   {
+    "level": 8,
+    "bytes": 2254561401,
+    "reference": "flac -8",
+    "reference_bytes": 2255399070,
+    "size_vs_reference": 0.99963,
+    "tracks_smaller_than_reference": 72,
+    "files_decoded_by_flac_150_equal_to_source": 72,
+    "frames": 188271,
+    "frames_outside_subset_block_size": 0,
+    "subframes_outside_subset_order": 0,
+    "subframes_outside_subset_partition_order": 0,
+    "predictors_in_16_bit_files_over_the_32_bit_rule": 0,
+    "subframes_in_16_bit_files_with_5_bit_rice_parameters": 0
+   },
+   {
+    "level": 9,
+    "bytes": 2248361585,
+    "reference": "flac -8",
+    "reference_bytes": 2255399070,
+    "size_vs_reference": 0.99688,
+    "tracks_smaller_than_reference": 72,
+    "files_decoded_by_flac_150_equal_to_source": 72,
+    "frames": 248606,
+    "frames_outside_subset_block_size": 0,
+    "subframes_outside_subset_order": 0,
+    "subframes_outside_subset_partition_order": 0,
+    "predictors_in_16_bit_files_over_the_32_bit_rule": 0,
+    "subframes_in_16_bit_files_with_5_bit_rice_parameters": 0
+   },
+   {
+    "level": 10,
+    "bytes": 2238766593,
+    "reference": "flac -8",
+    "reference_bytes": 2255399070,
+    "size_vs_reference": 0.99263,
+    "tracks_smaller_than_reference": 72,
+    "files_decoded_by_flac_150_equal_to_source": 72,
+    "frames": 185347,
+    "frames_outside_subset_block_size": 30638,
+    "subframes_outside_subset_order": 188410,
+    "subframes_outside_subset_partition_order": 0,
+    "predictors_in_16_bit_files_over_the_32_bit_rule": 0,
+    "subframes_in_16_bit_files_with_5_bit_rice_parameters": 0
+   }
+  ],
+  "other_encoders": {
+   "flac --lax -8 -l 32": {
+    "bytes": 2247311752,
+    "ours_10_vs_it": 0.9962,
+    "tracks_where_ours_10_is_smaller": 72,
+    "ours_9_vs_it": 1.00047
+   },
+   "flac -8 -e -p (71 tracks: the 96 kHz one takes over three minutes)": {
+    "bytes": 2013095108,
+    "ours_8_vs_it": 1.00048,
+    "ours_9_vs_it": 0.99765,
+    "ours_10_vs_it": 0.99288
+   },
+   "ffmpeg 4.4.2 -c:a flac -compression_level 0 (its 8 KB of padding and tags taken off)": {
+    "bytes": 2421232554,
+    "ours_0_vs_it": 1.00684,
+    "ours_9_vs_it": 0.9286,
+    "ours_10_vs_it": 0.92464
+   },
+   "ffmpeg 4.4.2 -c:a flac -compression_level 3 (its 8 KB of padding and tags taken off)": {
+    "bytes": 2286462873,
+    "ours_3_vs_it": 0.99744,
+    "ours_9_vs_it": 0.98334,
+    "ours_10_vs_it": 0.97914
+   },
+   "ffmpeg 4.4.2 -c:a flac -compression_level 5 (its 8 KB of padding and tags taken off)": {
+    "bytes": 2274287452,
+    "ours_5_vs_it": 0.99758,
+    "ours_9_vs_it": 0.9886,
+    "ours_10_vs_it": 0.98438
+   },
+   "ffmpeg 4.4.2 -c:a flac -compression_level 8 (its 8 KB of padding and tags taken off)": {
+    "bytes": 2265292279,
+    "ours_8_vs_it": 0.99526,
+    "ours_9_vs_it": 0.99253,
+    "ours_10_vs_it": 0.98829,
+    "predictors_in_16_bit_files_over_the_32_bit_rule": "285593 of 285593"
+   },
+   "ffmpeg 4.4.2 -c:a flac -compression_level 12 (its 8 KB of padding and tags taken off)": {
+    "bytes": 2256457337,
+    "ours_8_vs_it": 0.99916,
+    "ours_9_vs_it": 0.99641,
+    "ours_10_vs_it": 0.99216,
+    "subframes_outside_subset_order": 173821
+   }
+  },
+  "checks": "each file of ours decoded with flac 1.5.0 -d and its PCM compared with the source's (MD5), flac -t, and every frame and subframe read from flac -a for the subset's limits (block <= 4608 and order <= 12 up to 48 kHz, block <= 16384, partition order <= 8) and for the decoders' 32-bit rule (subframe bits + coefficient precision + floor(log2 order) <= 32)"
+ },
+ "timing": {
+  "what": "CPU seconds (user+system), best of 3 (levels 9, 10 and flac -l 32: of 2), 8 tracks (t03 t12 t21 t30 t39 t48 t57 t66), whole program WAVE to FLAC",
+  "encode": [
+   {
+    "level": 0,
+    "ours_s": 0.909,
+    "flac_s": 1.161,
+    "ours_vs_flac": 0.783
+   },
+   {
+    "level": 1,
+    "ours_s": 1.045,
+    "flac_s": 1.191,
+    "ours_vs_flac": 0.877
+   },
+   {
+    "level": 2,
+    "ours_s": 1.012,
+    "flac_s": 1.339,
+    "ours_vs_flac": 0.756
+   },
+   {
+    "level": 3,
+    "ours_s": 1.18,
+    "flac_s": 1.405,
+    "ours_vs_flac": 0.84
+   },
+   {
+    "level": 4,
+    "ours_s": 1.201,
+    "flac_s": 1.445,
+    "ours_vs_flac": 0.831
+   },
+   {
+    "level": 5,
+    "ours_s": 1.291,
+    "flac_s": 1.881,
+    "ours_vs_flac": 0.686
+   },
+   {
+    "level": 6,
+    "ours_s": 1.82,
+    "flac_s": 2.58,
+    "ours_vs_flac": 0.705
+   },
+   {
+    "level": 7,
+    "ours_s": 1.768,
+    "flac_s": 2.73,
+    "ours_vs_flac": 0.648
+   },
+   {
+    "level": 8,
+    "ours_s": 3.145,
+    "flac_s": 4.305,
+    "ours_vs_flac": 0.731
+   },
+   {
+    "level": 9,
+    "ours_s": 9.394,
+    "flac_-8_s": 4.28,
+    "ours_vs_flac_-8": 2.195
+   },
+   {
+    "level": 10,
+    "ours_s": 40.031,
+    "flac_-8_s": 4.28,
+    "ours_vs_flac_-8": 9.354,
+    "flac_--lax_-8_-l_32_s": 16.491
+   }
+  ],
+  "encode_other": {
+   "ffmpeg 4.4.2 level 5": 2.329,
+   "ffmpeg 4.4.2 level 8": 3.732,
+   "ffmpeg 4.4.2 level 12": 18.313,
+   "ours 5 in that run": 1.256,
+   "ours 8 in that run": 2.911,
+   "flac -5 in that run": 1.83,
+   "flac -8 in that run": 4.141
+  },
+  "decode_with_flac_150": {
+   "what": "flac -d -c, CPU seconds best of 5, 9 CD tracks (t01 t12 t21 t30 t39 t48 t57 t66 t72)",
+   "flac -5 files": 1.304,
+   "ours 5": 1.308,
+   "flac -8 files": 1.336,
+   "ours 8": 1.336,
+   "ours 9": 1.325,
+   "ours 10": 1.497
+  }
+ }
+}

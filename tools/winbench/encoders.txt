@@ -1,0 +1,95 @@
+# One encoder per line:   name = program arguments
+# {in} is the WAVE file to encode, {out} the FLAC file to write, {cpus} the number of logical
+# processors of this PC.
+# The program is looked for by its file name in bin\ and in tools\ (and the folders below them).
+# A line whose program is not there is left out, so nothing here has to be edited to start.
+# [avx2] in front of a name: only run where the processor has AVX2.
+# Sizes are compared as bytes of audio frames (metadata, padding and seek tables do not count).
+
+# ours, the plain build (x86-64 baseline: runs on every 64-bit PC)
+ours-0  = flaco.exe -s -f --no-padding --no-seektable -0 {in} {out}
+ours-1  = flaco.exe -s -f --no-padding --no-seektable -1 {in} {out}
+ours-2  = flaco.exe -s -f --no-padding --no-seektable -2 {in} {out}
+ours-3  = flaco.exe -s -f --no-padding --no-seektable -3 {in} {out}
+ours-4  = flaco.exe -s -f --no-padding --no-seektable -4 {in} {out}
+ours-5  = flaco.exe -s -f --no-padding --no-seektable -5 {in} {out}
+ours-6  = flaco.exe -s -f --no-padding --no-seektable -6 {in} {out}
+ours-7  = flaco.exe -s -f --no-padding --no-seektable -7 {in} {out}
+ours-8  = flaco.exe -s -f --no-padding --no-seektable -8 {in} {out}
+ours-9  = flaco.exe -s -f --no-padding --no-seektable -9 {in} {out}
+ours-10 = flaco.exe -s -f --no-padding --no-seektable -10 {in} {out}
+
+# ours, the same source compiled for processors with AVX2 (writes the same bytes)
+[avx2] ours-avx2-0  = flaco-avx2.exe -s -f --no-padding --no-seektable -0 {in} {out}
+[avx2] ours-avx2-1  = flaco-avx2.exe -s -f --no-padding --no-seektable -1 {in} {out}
+[avx2] ours-avx2-2  = flaco-avx2.exe -s -f --no-padding --no-seektable -2 {in} {out}
+[avx2] ours-avx2-3  = flaco-avx2.exe -s -f --no-padding --no-seektable -3 {in} {out}
+[avx2] ours-avx2-4  = flaco-avx2.exe -s -f --no-padding --no-seektable -4 {in} {out}
+[avx2] ours-avx2-5  = flaco-avx2.exe -s -f --no-padding --no-seektable -5 {in} {out}
+[avx2] ours-avx2-6  = flaco-avx2.exe -s -f --no-padding --no-seektable -6 {in} {out}
+[avx2] ours-avx2-7  = flaco-avx2.exe -s -f --no-padding --no-seektable -7 {in} {out}
+[avx2] ours-avx2-8  = flaco-avx2.exe -s -f --no-padding --no-seektable -8 {in} {out}
+[avx2] ours-avx2-9  = flaco-avx2.exe -s -f --no-padding --no-seektable -9 {in} {out}
+[avx2] ours-avx2-10 = flaco-avx2.exe -s -f --no-padding --no-seektable -10 {in} {out}
+
+# ours on several threads (-j N: N threads; the bytes are those of one thread). A name of the
+# form ours-j2-5 is compared with flac-j2-5 and with ours-5.
+ours-j2-2    = flaco.exe -s -f --no-padding --no-seektable -2 -j 2 {in} {out}
+ours-j2-5    = flaco.exe -s -f --no-padding --no-seektable -5 -j 2 {in} {out}
+ours-j2-8    = flaco.exe -s -f --no-padding --no-seektable -8 -j 2 {in} {out}
+ours-j4-2    = flaco.exe -s -f --no-padding --no-seektable -2 -j 4 {in} {out}
+ours-j4-5    = flaco.exe -s -f --no-padding --no-seektable -5 -j 4 {in} {out}
+ours-j4-8    = flaco.exe -s -f --no-padding --no-seektable -8 -j 4 {in} {out}
+ours-jmax-0  = flaco.exe -s -f --no-padding --no-seektable -0 -j {cpus} {in} {out}
+ours-jmax-2  = flaco.exe -s -f --no-padding --no-seektable -2 -j {cpus} {in} {out}
+ours-jmax-5  = flaco.exe -s -f --no-padding --no-seektable -5 -j {cpus} {in} {out}
+ours-jmax-8  = flaco.exe -s -f --no-padding --no-seektable -8 -j {cpus} {in} {out}
+ours-jmax-9  = flaco.exe -s -f --no-padding --no-seektable -9 -j {cpus} {in} {out}
+ours-jmax-10 = flaco.exe -s -f --no-padding --no-seektable -10 -j {cpus} {in} {out}
+[avx2] ours-avx2-j2-2    = flaco-avx2.exe -s -f --no-padding --no-seektable -2 -j 2 {in} {out}
+[avx2] ours-avx2-j2-5    = flaco-avx2.exe -s -f --no-padding --no-seektable -5 -j 2 {in} {out}
+[avx2] ours-avx2-j2-8    = flaco-avx2.exe -s -f --no-padding --no-seektable -8 -j 2 {in} {out}
+[avx2] ours-avx2-j4-2    = flaco-avx2.exe -s -f --no-padding --no-seektable -2 -j 4 {in} {out}
+[avx2] ours-avx2-j4-5    = flaco-avx2.exe -s -f --no-padding --no-seektable -5 -j 4 {in} {out}
+[avx2] ours-avx2-j4-8    = flaco-avx2.exe -s -f --no-padding --no-seektable -8 -j 4 {in} {out}
+[avx2] ours-avx2-jmax-0  = flaco-avx2.exe -s -f --no-padding --no-seektable -0 -j {cpus} {in} {out}
+[avx2] ours-avx2-jmax-2  = flaco-avx2.exe -s -f --no-padding --no-seektable -2 -j {cpus} {in} {out}
+[avx2] ours-avx2-jmax-5  = flaco-avx2.exe -s -f --no-padding --no-seektable -5 -j {cpus} {in} {out}
+[avx2] ours-avx2-jmax-8  = flaco-avx2.exe -s -f --no-padding --no-seektable -8 -j {cpus} {in} {out}
+[avx2] ours-avx2-jmax-9  = flaco-avx2.exe -s -f --no-padding --no-seektable -9 -j {cpus} {in} {out}
+[avx2] ours-avx2-jmax-10 = flaco-avx2.exe -s -f --no-padding --no-seektable -10 -j {cpus} {in} {out}
+
+# flac.exe (one thread, as it runs by default)
+flac-0 = flac.exe -s -f -0 --no-padding --no-seektable -o {out} {in}
+flac-1 = flac.exe -s -f -1 --no-padding --no-seektable -o {out} {in}
+flac-2 = flac.exe -s -f -2 --no-padding --no-seektable -o {out} {in}
+flac-3 = flac.exe -s -f -3 --no-padding --no-seektable -o {out} {in}
+flac-4 = flac.exe -s -f -4 --no-padding --no-seektable -o {out} {in}
+flac-5 = flac.exe -s -f -5 --no-padding --no-seektable -o {out} {in}
+flac-6 = flac.exe -s -f -6 --no-padding --no-seektable -o {out} {in}
+flac-7 = flac.exe -s -f -7 --no-padding --no-seektable -o {out} {in}
+flac-8 = flac.exe -s -f -8 --no-padding --no-seektable -o {out} {in}
+flac-lax-l32 = flac.exe -s -f --lax -8 -l 32 --no-padding --no-seektable -o {out} {in}
+# flac.exe on several threads
+flac-j2-2   = flac.exe -s -f -2 -j 2 --no-padding --no-seektable -o {out} {in}
+flac-j2-5   = flac.exe -s -f -5 -j 2 --no-padding --no-seektable -o {out} {in}
+flac-j2-8   = flac.exe -s -f -8 -j 2 --no-padding --no-seektable -o {out} {in}
+flac-j4-2   = flac.exe -s -f -2 -j 4 --no-padding --no-seektable -o {out} {in}
+flac-j4-5   = flac.exe -s -f -5 -j 4 --no-padding --no-seektable -o {out} {in}
+flac-j4-8   = flac.exe -s -f -8 -j 4 --no-padding --no-seektable -o {out} {in}
+flac-jmax-0 = flac.exe -s -f -0 -j {cpus} --no-padding --no-seektable -o {out} {in}
+flac-jmax-2 = flac.exe -s -f -2 -j {cpus} --no-padding --no-seektable -o {out} {in}
+flac-jmax-5 = flac.exe -s -f -5 -j {cpus} --no-padding --no-seektable -o {out} {in}
+flac-jmax-8 = flac.exe -s -f -8 -j {cpus} --no-padding --no-seektable -o {out} {in}
+# very slow (about 40 times flac -8); take the # away to include it
+# flac-8ep = flac.exe -s -f -8 -e -p --no-padding --no-seektable -o {out} {in}
+
+# FLACCL (CUETools). These two command lines are a best guess: if FLACCL refuses them, its own
+# message ends up in the results file and the lines can be corrected here.
+flaccl-8  = CUETools.FLACCL.cmd.exe -8 -o {out} {in}
+flaccl-11 = CUETools.FLACCL.cmd.exe --lax -11 -o {out} {in}
+
+# FFmpeg, if ffmpeg.exe is put into tools\
+ffmpeg-5  = ffmpeg.exe -v error -y -i {in} -c:a flac -compression_level 5 {out}
+ffmpeg-8  = ffmpeg.exe -v error -y -i {in} -c:a flac -compression_level 8 {out}
+ffmpeg-12 = ffmpeg.exe -v error -y -i {in} -c:a flac -compression_level 12 {out}

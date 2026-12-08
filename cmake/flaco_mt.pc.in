@@ -1,0 +1,10 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: flaco_mt
+Description: flaco on several threads (same bytes as on one)
+Version: @PROJECT_VERSION@
+Requires: flaco
+Libs: -L${libdir} -lflaco_mt @CMAKE_THREAD_LIBS_INIT@
+Cflags: -I${includedir}

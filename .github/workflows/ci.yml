@@ -1,0 +1,114 @@
+# flaco: build and test on every push and pull request.
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  cmake:
+    name: ${{ matrix.os }} ${{ matrix.cc }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, cc: gcc }
+          - { os: ubuntu-24.04, cc: clang }
+          - { os: macos-14, cc: clang }
+          - { os: windows-2022, cc: msvc }
+    steps:
+      - uses: actions/checkout@v4
+      - name: configure
+        shell: bash
+        run: |
+          if [ "${{ matrix.cc }}" = msvc ]; then
+            cmake -S . -B build -DFLACO_BUILD_SHARED=ON
+          else
+            CC=${{ matrix.cc }} cmake -S . -B build -DFLACO_BUILD_SHARED=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=-Werror
+          fi
+      - run: cmake --build build --config Release --parallel
+      - run: ctest --test-dir build -C Release --output-on-failure --parallel 4
+      - name: install
+        run: cmake --install build --config Release --prefix ${{ runner.temp }}/inst
+
+  # every file from flac, FFmpeg and flaco against its source, interface tests under ASan/UBSan
+  full-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y flac ffmpeg
+      - run: make -f flacod.mk test-dec
+      # the encoder's interface in its three builds, and on several threads (address and thread checkers)
+      - run: make test test-mt
+
+  # the 32-bit build switches and the smallest builds, compiled as a microcontroller would
+  embedded:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi
+      - name: Cortex-M3, -Os, each switch
+        run: |
+          for o in "" "-DFLACOD_CRC_SLICES=1" "-DFLACOD_CHECKS=0 -DFLACOD_SEEK=0 -DFLACOD_LPC_UNROLL=0 -DFLACOD_MAX_CHANNELS=2"; do
+            arm-none-eabi-gcc -mcpu=cortex-m3 -mthumb -Os -std=c99 -Wall -Wextra -Werror $o -Isrc -c src/flacod.c -o flacod.o
+            arm-none-eabi-size flacod.o
+          done
+          arm-none-eabi-gcc -mcpu=cortex-m3 -mthumb -Os -std=c99 -Wall -Wextra -Werror -Isrc -c src/flaco.c -o flaco.o
+          arm-none-eabi-size flaco.o
+      - name: 32-bit cache on the host, plain C
+        run: |
+          cc -O2 -std=c99 -Wall -Wextra -Werror -DFLACOD_CACHE_BITS=32 -Isrc -o flaco32 tools/flaco_cli.c src/flaco.c src/flacod.c
+          cc -O2 -std=c99 -Wall -Wextra -DFLACOD_PLAIN_C -DFLACOD_FUSED=0 -Isrc -o flacoplain tools/flaco_cli.c src/flaco.c src/flacod.c
+          python3 tests/genwav.py t.wav 44100 2 16 2 1
+          for l in 0 5 8 10; do ./flaco32 -s -$l t.wav t$l.flac; for d in flaco32 flacoplain; do ./$d -d -s -f t$l.flac o.wav && cmp t.wav o.wav; done; done
+
+  # big-endian (PowerPC under qemu) and a compiler without GNU extensions (tcc): same bytes, same samples
+  portability:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-powerpc-linux-gnu libc6-dev-powerpc-cross qemu-user tcc
+      - run: |
+          cc -O2 -Isrc -o flaco tools/flaco_cli.c src/flaco.c src/flacod.c
+          powerpc-linux-gnu-gcc -O2 -std=c99 -static -Isrc -o flaco.ppc tools/flaco_cli.c src/flaco.c src/flacod.c
+          powerpc-linux-gnu-gcc -O1 -std=c99 -static -Isrc -o flacod_test.ppc tests/flacod_test.c src/flacod.c
+          tcc -Isrc -o flaco.tcc tools/flaco_cli.c src/flaco.c src/flacod.c
+          for spec in "44100 2 16" "96000 6 24" "48000 2 32"; do
+            python3 tests/genwav.py t.wav $spec 1 2
+            ./flaco -s -f -8 t.wav ref.flac
+            qemu-ppc ./flaco.ppc -s -f -8 t.wav be.flac && cmp ref.flac be.flac
+            ./flaco.tcc -s -f -8 t.wav tcc.flac && cmp ref.flac tcc.flac
+            qemu-ppc ./flaco.ppc -d -s -f ref.flac be.wav && cmp t.wav be.wav
+            ./flaco.tcc -d -s -f ref.flac tcc.wav && cmp t.wav tcc.wav
+            qemu-ppc ./flaco.ppc -s -f -8 be.flac -o be2.flac && cmp ref.flac be2.flac
+            qemu-ppc ./flacod_test.ppc ref.flac 1
+          done
+
+  # Windows with MinGW-w64 as well as MSVC
+  mingw:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-python
+      - run: cmake -S . -B build -G Ninja -DFLACO_BUILD_SHARED=ON && cmake --build build && ctest --test-dir build --output-on-failure
+
+  # a few minutes of libFuzzer on the decoder
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined -Isrc fuzz/flacod_fuzz.c src/flacod.c -o flacod_fuzz
+          cc -O2 -Isrc -o flaco tools/flaco_cli.c src/flaco.c src/flacod.c
+          mkdir -p seeds
+          for spec in "44100 2 16" "48000 6 24" "48000 2 32" "8000 1 8"; do
+            python3 tests/genwav.py t.wav $spec 0.3 3
+            for l in 0 5 9; do ./flaco -s -f -$l t.wav "seeds/$(echo $spec | tr ' ' _)_$l.flac"; done
+          done
+          ./flacod_fuzz -max_len=20000 -max_total_time=240 seeds
