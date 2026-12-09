@@ -56,7 +56,7 @@ jobs:
       - uses: msys2/setup-msys2@v2
         with:
           msystem: ${{ matrix.sys }}
-          install: ${{ matrix.pkg }}-${{ matrix.cc }} ${{ matrix.pkg }}-cmake ${{ matrix.pkg }}-ninja ${{ matrix.pkg }}-python zip
+          install: ${{ matrix.pkg }}-${{ matrix.cc }} ${{ matrix.pkg }}-cmake ${{ matrix.pkg }}-ninja ${{ matrix.pkg }}-python zip diffutils
       - name: build
         run: |
           mkdir -p dist
@@ -81,7 +81,7 @@ jobs:
   # macOS: one universal program (Apple silicon and Intel), macOS 10.13 and later
   macos:
     needs: version
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: build
