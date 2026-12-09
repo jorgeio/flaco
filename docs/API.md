@@ -4,7 +4,7 @@ Two independent libraries: the encoder (`src/flaco.h`, functions `flaco_*`) and 
 (`src/flacod.h`, functions `flacod_*`). Neither allocates memory, keeps global state or does
 any I/O of its own: the caller supplies memory and moves the bytes. Both are plain C99.
 
-Version 0.1.0. Until 1.0 a minor version may change the interface; from 1.0 on, only a major one
+Version 0.1.1. Until 1.0 a minor version may change the interface; from 1.0 on, only a major one
 does. `FLACO_VERSION` and `FLACOD_VERSION` (headers), `flaco_version()` and `flacod_version()`
 (compiled libraries) give it.
 
@@ -84,7 +84,7 @@ decodes forward from the frame found (at most about 8 KB of input). Turns the MD
 for the rest of the stream. `FLACOD_ERR_IO` without seekable input, `FLACOD_ERR_ARG` past the
 end.
 
-**`const char *flacod_version(void)`**: "0.1.0".
+**`const char *flacod_version(void)`**: "0.1.1".
 
 ### Build switches
 
@@ -151,8 +151,13 @@ from the caller's buffer (with `FLACO_NO_BUFFER`); `n` is the block size except 
 
 **`int flaco_finish(Flaco *e)`**: writes what is held; 0 or a negative error.
 
-**`const char *flaco_version(void)`**: "0.1.0", the `FLACO_VERSION` the library was compiled
+**`const char *flaco_version(void)`**: "0.1.1", the `FLACO_VERSION` the library was compiled
 from.
+
+**`FLACO_VENDOR_STRING`**: "flaco 0.1.1", the vendor string for the VORBIS_COMMENT block
+(RFC 9639 8.6). The library writes no metadata blocks; a caller that writes the metadata itself
+should put a VORBIS_COMMENT block with this vendor string in every file, as the `flaco` program
+and `examples/encode_simple.c` do, so that a file tells which encoder (and version) wrote it.
 
 Errors: `FLACO_ERR_ARG`, `FLACO_ERR_IO`, `FLACO_ERR_MEM`, `FLACO_ERR_STATE`, `FLACO_ERR_RANGE`.
 

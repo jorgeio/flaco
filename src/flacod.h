@@ -30,8 +30,8 @@
 
 #define FLACOD_VERSION_MAJOR 0
 #define FLACOD_VERSION_MINOR 1
-#define FLACOD_VERSION_PATCH 0
-#define FLACOD_VERSION "0.1.0"
+#define FLACOD_VERSION_PATCH 1
+#define FLACOD_VERSION "0.1.1"
 /* Until 1.0 a minor version may change the interface; from 1.0 on, only a major one does. */
 
 #ifndef FLACOD_MAX_CHANNELS

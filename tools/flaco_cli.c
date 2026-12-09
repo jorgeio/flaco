@@ -5,8 +5,11 @@
 #if !defined(_WIN32)
 #define _FILE_OFFSET_BITS 64
 #define _POSIX_C_SOURCE 200809L
+#elif defined(__MINGW32__) && !defined(__USE_MINGW_ANSI_STDIO)
+#define __USE_MINGW_ANSI_STDIO 1          /* %llu and %zu with MinGW's older C runtime too */
 #endif
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,8 +20,17 @@
 #endif
 
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <shellapi.h>
 #include <fcntl.h>
 #include <io.h>
+#include <wchar.h>
+#if defined(_MSC_VER)
+#pragma comment(lib, "shell32.lib")
+#endif
 #define fseek64 _fseeki64
 #define ftell64 _ftelli64
 #else
@@ -26,6 +38,197 @@
 #define fseek64 fseeko
 #define ftell64 ftello
 #endif
+
+/* ------------------------------------------------------------------ file names and the console
+ *
+ * Inside the program every string is UTF-8: file names, tags, messages. Where the system's own
+ * strings are something else, they are converted at the edge, here, and nowhere else.
+ *
+ * Windows keeps file names and the command line in UTF-16, and its byte-string functions (main's
+ * argv, fopen, remove, rename) go through the "ANSI" code page, which cannot name most files:
+ * a name in Cyrillic, Greek, CJK or with an emoji on a Western system, for instance. So on
+ * Windows the command line is read as UTF-16 (GetCommandLineW), every argument is turned into
+ * UTF-8, and every file is opened, removed or replaced through the wide-character functions
+ * (_wfopen, _wremove, MoveFileExW) with the name turned back into UTF-16. The conversion is
+ * WTF-8 (UTF-8 that also carries a lone UTF-16 surrogate, which NTFS allows in names), so every
+ * name that exists on the disk survives the round trip. Names longer than MAX_PATH get the
+ * \\?\ prefix. Messages to a console window go out through WriteConsoleW, so names and tags
+ * show as they are whatever the console's code page; redirected to a file or a pipe they stay
+ * UTF-8 bytes.
+ *
+ * Elsewhere (Linux, macOS, the BSDs) file names are byte strings already, passed through as
+ * they are: no conversion, so no name is ever refused or changed. */
+
+#if defined(_WIN32)
+/* UTF-16 (possibly with lone surrogates) to WTF-8, in memory from malloc; 0 if out of memory */
+static char *utf16_to_8(const wchar_t *w)
+{
+    size_t n = 0, i;
+    for (i = 0; w[i]; i++) {
+        unsigned c = (unsigned)w[i];
+        if (c < 0x80) n += 1;
+        else if (c < 0x800) n += 2;
+        else if (c >= 0xD800 && c <= 0xDBFF && w[i + 1] >= 0xDC00 && w[i + 1] <= 0xDFFF) { n += 4; i++; }
+        else n += 3;
+    }
+    char *s = malloc(n + 1), *q = s;
+    if (!s) return 0;
+    for (i = 0; w[i]; i++) {
+        unsigned long c = (unsigned)w[i];
+        if (c >= 0xD800 && c <= 0xDBFF && w[i + 1] >= 0xDC00 && w[i + 1] <= 0xDFFF) {
+            c = 0x10000 + ((c - 0xD800) << 10) + ((unsigned)w[i + 1] - 0xDC00);
+            i++;
+        }
+        if (c < 0x80) *q++ = (char)c;
+        else if (c < 0x800) { *q++ = (char)(0xC0 | c >> 6); *q++ = (char)(0x80 | (c & 0x3F)); }
+        else if (c < 0x10000) { *q++ = (char)(0xE0 | c >> 12); *q++ = (char)(0x80 | ((c >> 6) & 0x3F)); *q++ = (char)(0x80 | (c & 0x3F)); }
+        else { *q++ = (char)(0xF0 | c >> 18); *q++ = (char)(0x80 | ((c >> 12) & 0x3F)); *q++ = (char)(0x80 | ((c >> 6) & 0x3F)); *q++ = (char)(0x80 | (c & 0x3F)); }
+    }
+    *q = 0;
+    return s;
+}
+/* WTF-8 (or plain UTF-8) back to UTF-16; a byte that starts no valid sequence becomes U+FFFD.
+ * 0 if out of memory. */
+static wchar_t *utf8_to_16(const char *s)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    size_t n = strlen(s), k = 0;
+    wchar_t *w = malloc((n + 1) * sizeof *w);             /* never more units than bytes */
+    if (!w) return 0;
+    while (*p) {
+        unsigned long c = *p;
+        int len = c < 0x80 ? 1 : c >= 0xC2 && c <= 0xDF ? 2 : c >= 0xE0 && c <= 0xEF ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 0;
+        int ok = len > 0;
+        for (int j = 1; ok && j < len; j++) ok = (p[j] & 0xC0) == 0x80;
+        if (ok && len > 1) {
+            c &= 0x3F >> (len - 1);
+            for (int j = 1; j < len; j++) c = c << 6 | (p[j] & 0x3F);
+            if ((len == 3 && c < 0x800) || (len == 4 && (c < 0x10000 || c > 0x10FFFF))) ok = 0;   /* overlong, too big */
+        }
+        if (!ok) { w[k++] = 0xFFFD; p++; continue; }
+        if (c >= 0x10000) { c -= 0x10000; w[k++] = (wchar_t)(0xD800 + (c >> 10)); w[k++] = (wchar_t)(0xDC00 + (c & 0x3FF)); }
+        else w[k++] = (wchar_t)c;                         /* (a lone surrogate from WTF-8 too) */
+        p += len;
+    }
+    w[k] = 0;
+    return w;
+}
+/* a file name for the wide functions: names too long for the old MAX_PATH limit are made
+ * absolute and given the \\?\ prefix (\\?\UNC\ for \\server\share\...), which lifts it */
+static wchar_t *wide_name(const char *name)
+{
+    wchar_t *w = utf8_to_16(name);
+    if (!w || wcslen(w) < MAX_PATH - 12 || !wcsncmp(w, L"\\\\?\\", 4) || !wcsncmp(w, L"\\\\.\\", 4)) return w;
+    DWORD n = GetFullPathNameW(w, 0, 0, 0);               /* characters, the final zero included */
+    wchar_t *full = n ? malloc((size_t)n * sizeof *full) : 0;
+    if (!full || !GetFullPathNameW(w, n, full, 0)) { free(full); return w; }
+    const int unc = full[0] == L'\\' && full[1] == L'\\';
+    const wchar_t *pre = unc ? L"\\\\?\\UNC\\" : L"\\\\?\\", *rest = unc ? full + 2 : full;
+    const size_t lp = wcslen(pre), lr = wcslen(rest);
+    wchar_t *out = malloc((lp + lr + 1) * sizeof *out);
+    if (out) {
+        memcpy(out, pre, lp * sizeof *out);
+        memcpy(out + lp, rest, (lr + 1) * sizeof *out);
+    }
+    free(full);
+    if (!out) return w;
+    free(w);
+    return out;
+}
+static FILE *u8_fopen(const char *name, const char *mode)
+{
+    wchar_t *w = wide_name(name), wm[8];
+    size_t i = 0;
+    for (; mode[i] && i < 7; i++) wm[i] = (wchar_t)(unsigned char)mode[i];
+    wm[i] = 0;
+    if (!w) { errno = ENOMEM; return 0; }
+    FILE *f = _wfopen(w, wm);
+    free(w);
+    return f;
+}
+static int u8_remove(const char *name)
+{
+    wchar_t *w = wide_name(name);
+    if (!w) { errno = ENOMEM; return -1; }
+    int r = _wremove(w);
+    free(w);
+    return r;
+}
+/* `from` takes the place of `to`, which may exist: in one step, never a moment without `to` */
+static int u8_replace(const char *from, const char *to)
+{
+    wchar_t *a = wide_name(from), *b = wide_name(to);
+    int r = 0;
+    if (!a || !b) { errno = ENOMEM; r = -1; }
+    else if (!MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) {
+        DWORD e = GetLastError();
+        errno = e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION ? EACCES : e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? ENOENT : EIO;
+        r = -1;
+    }
+    free(a); free(b);
+    return r;
+}
+/* messages: to a console window as UTF-16 (WriteConsoleW), elsewhere as the UTF-8 bytes */
+static void say_text(FILE *f, const char *s)
+{
+    HANDLE h = (HANDLE)_get_osfhandle(_fileno(f));
+    DWORD mode;
+    if (h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode)) {
+        wchar_t *w = utf8_to_16(s);
+        if (w) {
+            fflush(f);
+            for (size_t at = 0, n = wcslen(w); at < n; ) {
+                DWORD did = 0, part = n - at > 16384 ? 16384 : (DWORD)(n - at);
+                if (!WriteConsoleW(h, w + at, part, &did, 0) || !did) break;
+                at += did;
+            }
+            free(w);
+            return;
+        }
+    }
+    fputs(s, f);
+}
+#else
+#define u8_fopen fopen
+#define u8_remove remove
+#define u8_replace rename                                  /* (replaces `to` in one step) */
+#define say_text(f, s) fputs(s, f)
+#endif
+
+/* printf to a stream, through say_text */
+static void say(FILE *f, const char *fmt, ...)
+{
+    char small[1024], *s = small;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(small, sizeof small, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if ((size_t)n >= sizeof small) {
+        s = malloc((size_t)n + 1);
+        if (!s) return;
+        va_start(ap, fmt);
+        vsnprintf(s, (size_t)n + 1, fmt, ap);
+        va_end(ap);
+    }
+    say_text(f, s);
+    if (s != small) free(s);
+}
+
+/* whether a string is valid UTF-8 (as Vorbis comments must be, RFC 9639 8.6) */
+static int is_utf8(const char *s)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        unsigned c = *p;
+        int len = c < 0x80 ? 1 : c >= 0xC2 && c <= 0xDF ? 2 : c >= 0xE0 && c <= 0xEF ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 0;
+        if (!len) return 0;
+        for (int j = 1; j < len; j++) if ((p[j] & 0xC0) != 0x80) return 0;
+        if ((c == 0xE0 && p[1] < 0xA0) || (c == 0xED && p[1] >= 0xA0) || (c == 0xF0 && p[1] < 0x90) || (c == 0xF4 && p[1] >= 0x90)) return 0;
+        p += len;
+    }
+    return 1;
+}
 
 static const char USAGE[] =
     "flaco " FLACO_VERSION ": FLAC encoder and decoder\n"
@@ -95,7 +298,7 @@ static char *swap_ext(const char *in, const char *ext)
     strcat(s, ext);
     return s;
 }
-static int exists(const char *p) { FILE *f = fopen(p, "rb"); if (f) fclose(f); return f != 0; }
+static int exists(const char *p) { FILE *f = u8_fopen(p, "rb"); if (f) fclose(f); return f != 0; }
 static FILE *open_out(const char *name)
 {
     if (!strcmp(name, "-")) {
@@ -104,9 +307,9 @@ static FILE *open_out(const char *name)
 #endif
         return stdout;
     }
-    if (!force && exists(name)) { fprintf(stderr, "%s exists (-f to overwrite)\n", name); return 0; }
-    FILE *f = fopen(name, "wb");
-    if (!f) fprintf(stderr, "%s: %s\n", name, strerror(errno));
+    if (!force && exists(name)) { say(stderr, "%s exists (-f to overwrite)\n", name); return 0; }
+    FILE *f = u8_fopen(name, "wb");
+    if (!f) say(stderr, "%s: %s\n", name, strerror(errno));
     return f;
 }
 static uint64_t file_size(FILE *f)
@@ -170,11 +373,11 @@ static int flac_open(FlacIn *in, const char *name, unsigned flags, int keep_meta
     memset(&in->meta, 0, sizeof in->meta);
     in->meta.keep = keep_meta;
     in->mem = 0;
-    in->f = strcmp(name, "-") ? fopen(name, "rb") : stdin;
+    in->f = strcmp(name, "-") ? u8_fopen(name, "rb") : stdin;
 #if defined(_WIN32)
     if (in->f == stdin) _setmode(_fileno(stdin), _O_BINARY);
 #endif
-    if (!in->f) { fprintf(stderr, "%s: %s\n", name, strerror(errno)); return 1; }
+    if (!in->f) { say(stderr, "%s: %s\n", name, strerror(errno)); return 1; }
     FlacodIo io = { rd, in->f == stdin ? 0 : sk, in->f == stdin ? 0 : file_size(in->f), in };
     int r = flacod_open(&in->d, &io, flags, on_meta);
     if (!r) {
@@ -182,7 +385,7 @@ static int flac_open(FlacIn *in, const char *name, unsigned flags, int keep_meta
         in->mem = malloc(need);
         r = in->mem ? flacod_start(&in->d, in->mem, need) : FLACOD_ERR_MEM;
     }
-    if (r) { fprintf(stderr, "%s: %s\n", name, derr(r)); if (in->f != stdin) fclose(in->f); in->f = 0; free(in->mem); blocks_free(&in->meta); return 1; }
+    if (r) { say(stderr, "%s: %s\n", name, derr(r)); if (in->f != stdin) fclose(in->f); in->f = 0; free(in->mem); blocks_free(&in->meta); return 1; }
     return 0;
 }
 static void flac_close(FlacIn *in) { if (in->f && in->f != stdin) fclose(in->f); free(in->mem); blocks_free(&in->meta); in->f = 0; in->mem = 0; }
@@ -200,23 +403,23 @@ typedef struct {
 static int wav_open(WavIn *w, const char *name)
 {
     memset(w, 0, sizeof *w);
-    w->f = strcmp(name, "-") ? fopen(name, "rb") : stdin;
+    w->f = strcmp(name, "-") ? u8_fopen(name, "rb") : stdin;
 #if defined(_WIN32)
     if (w->f == stdin) _setmode(_fileno(stdin), _O_BINARY);
 #endif
-    if (!w->f) { fprintf(stderr, "%s: %s\n", name, strerror(errno)); return 1; }
+    if (!w->f) { say(stderr, "%s: %s\n", name, strerror(errno)); return 1; }
     uint8_t h[12], ck[8], fmt[40];
-    if (fread(h, 1, 12, w->f) != 12 || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) { fprintf(stderr, "%s: not a WAVE or FLAC file\n", name); return 1; }
+    if (fread(h, 1, 12, w->f) != 12 || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) { say(stderr, "%s: not a WAVE or FLAC file\n", name); return 1; }
     while (fread(ck, 1, 8, w->f) == 8) {
         uint32_t sz = le(ck + 4, 4);
         if (!memcmp(ck, "fmt ", 4)) {
-            if (sz < 16 || sz > 40 || fread(fmt, 1, sz, w->f) != sz) { fprintf(stderr, "%s: bad fmt chunk\n", name); return 1; }
+            if (sz < 16 || sz > 40 || fread(fmt, 1, sz, w->f) != sz) { say(stderr, "%s: bad fmt chunk\n", name); return 1; }
             unsigned tag = le(fmt, 2), cont = le(fmt + 14, 2);
             w->channels = le(fmt + 2, 2); w->rate = le(fmt + 4, 4); w->bits = cont;
             if (tag == 0xFFFE && sz >= 26) { tag = le(fmt + 24, 2); if (le(fmt + 18, 2)) w->bits = le(fmt + 18, 2); }
-            if (tag != 1) { fprintf(stderr, "%s: not integer PCM\n", name); return 1; }
+            if (tag != 1) { say(stderr, "%s: not integer PCM\n", name); return 1; }
             w->bytes = (cont + 7) / 8;
-            if (w->bits > 8 * w->bytes || !w->bits) { fprintf(stderr, "%s: bad sample size\n", name); return 1; }
+            if (w->bits > 8 * w->bytes || !w->bits) { say(stderr, "%s: bad sample size\n", name); return 1; }
             if (sz & 1) fgetc(w->f);
         } else if (!memcmp(ck, "data", 4)) {
             if (!w->bytes) break;
@@ -232,7 +435,7 @@ static int wav_open(WavIn *w, const char *name)
             }
         }
     }
-    fprintf(stderr, "%s: no fmt chunk before the data\n", name);
+    say(stderr, "%s: no fmt chunk before the data\n", name);
     return 1;
 }
 
@@ -266,17 +469,17 @@ static void list_block(const Block *b)
     static const char *names[] = { "STREAMINFO", "PADDING", "APPLICATION", "SEEKTABLE", "VORBIS_COMMENT", "CUESHEET", "PICTURE" };
     const uint8_t *m = b->data;
     uint32_t len = b->len;
-    printf("  %s (%u bytes)", b->type < 7 ? names[b->type] : "reserved type", len);
+    say(stdout, "  %s (%u bytes)", b->type < 7 ? names[b->type] : "reserved type", len);
     if (b->type == 4 && len >= 8) {
         uint32_t vl = le(m, 4), i = 4 + vl;
-        if (i <= len) printf(": vendor \"%.*s\"", (int)vl, (const char *)m + 4);
+        if (i <= len) say(stdout, ": vendor \"%.*s\"", (int)vl, (const char *)m + 4);
         uint32_t count = i + 4 <= len ? le(m + i, 4) : 0;
         i += 4;
-        putchar('\n');
+        say(stdout, "\n");
         for (uint32_t k = 0; k < count && i + 4 <= len; k++) {
             uint32_t l = le(m + i, 4);
             if (l > len - i - 4) break;
-            printf("    %.*s\n", (int)l, (const char *)m + i + 4);
+            say(stdout, "    %.*s\n", (int)l, (const char *)m + i + 4);
             i += 4 + l;
         }
         return;
@@ -286,12 +489,12 @@ static void list_block(const Block *b)
         if (8 + ml + 4 <= len) {
             uint32_t dl = be32(m + 8 + ml), i = 12 + ml + dl;
             if (i + 20 <= len)
-                printf(": type %u, %.*s, %ux%u, %u bytes of image", be32(m), (int)ml, (const char *)m + 8, be32(m + i), be32(m + i + 4), be32(m + i + 16));
+                say(stdout, ": type %u, %.*s, %ux%u, %u bytes of image", be32(m), (int)ml, (const char *)m + 8, be32(m + i), be32(m + i + 4), be32(m + i + 16));
         }
     }
-    if (b->type == 3) printf(": %u seek points", len / 18);
-    if (b->type == 2 && len >= 4) printf(": id \"%.4s\"", (const char *)m);
-    putchar('\n');
+    if (b->type == 3) say(stdout, ": %u seek points", len / 18);
+    if (b->type == 2 && len >= 4) say(stdout, ": id \"%.4s\"", (const char *)m);
+    say(stdout, "\n");
 }
 
 static int do_list(const char *name)
@@ -299,10 +502,10 @@ static int do_list(const char *name)
     FlacIn in;
     if (flac_open(&in, name, 0, 1)) return 1;
     const FlacodInfo *f = &in.d.info;
-    printf("%s:\n  %u Hz, %u channels, %u bits, %llu samples, blocks %u..%u, frames %u..%u bytes\n  MD5 ",
+    say(stdout, "%s:\n  %u Hz, %u channels, %u bits, %llu samples, blocks %u..%u, frames %u..%u bytes\n  MD5 ",
            name, f->rate, f->channels, f->bits, (unsigned long long)f->total, f->min_block, f->max_block, f->min_frame, f->max_frame);
-    for (int i = 0; i < 16; i++) printf("%02x", f->md5[i]);
-    putchar('\n');
+    for (int i = 0; i < 16; i++) say(stdout, "%02x", f->md5[i]);
+    say(stdout, "\n");
     for (unsigned i = 0; i < in.meta.n; i++) list_block(&in.meta.b[i]);
     flac_close(&in);
     return 0;
@@ -315,14 +518,14 @@ static int do_decode(const char *name, const char *outname, int raw, unsigned fl
     if (flac_open(&in, name, flags, 0)) return 1;
     const FlacodInfo *fi = &in.d.info;
     int r;
-    if (skip && (r = flacod_seek(&in.d, skip))) { fprintf(stderr, "%s: cannot seek (%s)\n", name, r == FLACOD_ERR_IO ? "input cannot seek" : "past the end"); flac_close(&in); return 1; }
+    if (skip && (r = flacod_seek(&in.d, skip))) { say(stderr, "%s: cannot seek (%s)\n", name, r == FLACOD_ERR_IO ? "input cannot seek" : "past the end"); flac_close(&in); return 1; }
     uint64_t end = until ? until : fi->total;
     FILE *out = 0;
     if (outname) {
         out = open_out(outname);
         if (!out) { flac_close(&in); return 1; }
         setvbuf(out, 0, _IOFBF, 1 << 16);
-        if (!raw && wav_header(out, fi, end > skip ? end - skip : 0)) { fprintf(stderr, "%s: write error\n", outname); flac_close(&in); return 1; }
+        if (!raw && wav_header(out, fi, end > skip ? end - skip : 0)) { say(stderr, "%s: write error\n", outname); flac_close(&in); return 1; }
     }
     unsigned by = (fi->bits + 7u) / 8, ch = fi->channels, shift = 8 * by - fi->bits;
     uint8_t *pcm = malloc((size_t)fi->max_block * ch * by);
@@ -331,7 +534,7 @@ static int do_decode(const char *name, const char *outname, int raw, unsigned fl
     for (long n; !fail && (n = flacod_frame(&in.d)) != 0; ) {
         if (n < 0) {
             bad++;
-            fprintf(stderr, "%s: %s near sample %llu\n", name, derr(n), (unsigned long long)in.d.sample);
+            say(stderr, "%s: %s near sample %llu\n", name, derr(n), (unsigned long long)in.d.sample);
             if (n == FLACOD_ERR_MD5 || n == FLACOD_ERR_IO) break;
             continue;
         }
@@ -345,23 +548,23 @@ static int do_decode(const char *name, const char *outname, int raw, unsigned fl
                     if (by == 1) *q++ = (uint8_t)(raw ? v : v + 128);   /* WAVE's 8 bits are unsigned */
                     else for (unsigned j = 0; j < by; j++) *q++ = (uint8_t)(v >> (8 * j));
                 }
-            if (fwrite(pcm, (size_t)ch * by, (size_t)n, out) != (size_t)n) { fprintf(stderr, "%s: write error\n", outname); fail = 1; break; }
+            if (fwrite(pcm, (size_t)ch * by, (size_t)n, out) != (size_t)n) { say(stderr, "%s: write error\n", outname); fail = 1; break; }
         }
         done += (uint64_t)n;
         if (until && in.d.sample + (uint64_t)n >= until) break;
     }
     if (out && !raw && !fail && (done * by * ch) & 1) fputc(0, out);
     if (out && !raw && !fail && out != stdout && end != skip + done && !fseek64(out, 0, SEEK_SET)) wav_header(out, fi, done);
-    if (out && (out == stdout ? fflush(out) : fclose(out))) { fprintf(stderr, "%s: write error\n", outname); fail = 1; }
+    if (out && (out == stdout ? fflush(out) : fclose(out))) { say(stderr, "%s: write error\n", outname); fail = 1; }
     free(pcm);
     flac_close(&in);
     if (bad) fail = 1;
     if (!fail && fi->total && !skip && !until && done != fi->total) {
-        fprintf(stderr, "%s: %llu samples decoded, STREAMINFO says %llu\n", name, (unsigned long long)done, (unsigned long long)fi->total);
+        say(stderr, "%s: %llu samples decoded, STREAMINFO says %llu\n", name, (unsigned long long)done, (unsigned long long)fi->total);
         fail = 1;
     }
     if (!quiet || fail)
-        fprintf(stderr, "%s: %s (%llu samples, %llu frames%s)\n", name, fail ? "FAILED" : out ? "decoded" : "ok",
+        say(stderr, "%s: %s (%llu samples, %llu frames%s)\n", name, fail ? "FAILED" : out ? "decoded" : "ok",
                 (unsigned long long)done, (unsigned long long)frames, !(flags & FLACOD_MD5) || skip || until ? ", MD5 not checked" : "");
     return fail;
 }
@@ -411,12 +614,12 @@ typedef struct {
 /* a PICTURE block (RFC 9639 8.8) from an image file: type, MIME type, size and depth read from it */
 static uint8_t *picture_block(const Pic *p, uint32_t *len)
 {
-    FILE *f = fopen(p->file, "rb");
-    if (!f) { fprintf(stderr, "%s: %s\n", p->file, strerror(errno)); return 0; }
+    FILE *f = u8_fopen(p->file, "rb");
+    if (!f) { say(stderr, "%s: %s\n", p->file, strerror(errno)); return 0; }
     uint64_t n = file_size(f);
-    if (!n || n > (1u << 24) - 64) { fprintf(stderr, "%s: empty, or too big for a FLAC metadata block\n", p->file); fclose(f); return 0; }
+    if (!n || n > (1u << 24) - 64) { say(stderr, "%s: empty, or too big for a FLAC metadata block\n", p->file); fclose(f); return 0; }
     uint8_t *img = malloc((size_t)n);
-    if (!img || fread(img, 1, (size_t)n, f) != n) { fclose(f); free(img); fprintf(stderr, "%s: read error\n", p->file); return 0; }
+    if (!img || fread(img, 1, (size_t)n, f) != n) { fclose(f); free(img); say(stderr, "%s: read error\n", p->file); return 0; }
     fclose(f);
     const char *mime = "image/";
     uint32_t w = 0, h = 0, depth = 0, colours = 0;
@@ -440,7 +643,7 @@ static uint8_t *picture_block(const Pic *p, uint32_t *len)
         mime = "image/gif"; w = le(img + 6, 2); h = le(img + 8, 2);
         depth = (img[10] & 7u) + 1; colours = (img[10] & 0x80) ? 1u << depth : 0;
     } else {
-        fprintf(stderr, "%s: not a PNG, JPEG or GIF file\n", p->file);
+        say(stderr, "%s: not a PNG, JPEG or GIF file\n", p->file);
         free(img);
         return 0;
     }
@@ -456,29 +659,33 @@ static uint8_t *picture_block(const Pic *p, uint32_t *len)
     return b;
 }
 
-/* the VORBIS_COMMENT block (RFC 9639 8.6, little-endian lengths): the input's comments (if
- * kept), then -T's */
+/* the VORBIS_COMMENT block (RFC 9639 8.6, little-endian lengths), written in every file: the
+ * vendor string naming flaco and its version (a FLAC input's own vendor string is replaced), the
+ * input's comments (if kept; as many whole ones as its block really holds), then -T's */
 static uint8_t *comment_block(const Blocks *in, const EncOpts *o, uint32_t *len)
 {
-    static const char vendor[] = "flaco " FLACO_VERSION;
+    static const char vendor[] = FLACO_VENDOR_STRING;
     const uint8_t *old = 0;
-    uint32_t oldlen = 0, oldn = 0, oldat = 0;
+    uint32_t oldn = 0, oldat = 0, oldend = 0;
     for (unsigned i = 0; in && i < in->n; i++)
         if (in->b[i].type == 4 && in->b[i].len >= 8) {
-            old = in->b[i].data; oldlen = in->b[i].len;
-            uint32_t vl = le(old, 4);
-            if (8 + (uint64_t)vl <= oldlen) { oldat = 8 + vl; oldn = le(old + 4 + vl, 4); }
+            const uint32_t oldlen = in->b[i].len, vl = le(in->b[i].data, 4);
+            if (8 + (uint64_t)vl > oldlen) break;
+            old = in->b[i].data;
+            oldat = oldend = 8 + vl;
+            const uint32_t count = le(old + 4 + vl, 4);
+            for (; oldn < count && oldlen - oldend >= 4 && le(old + oldend, 4) <= oldlen - oldend - 4; oldn++)
+                oldend += 4 + le(old + oldend, 4);
             break;
         }
-    size_t size = 8 + sizeof vendor - 1 + (oldat ? oldlen - oldat : 0);
+    size_t size = 8 + sizeof vendor - 1 + (oldend - oldat);
     for (unsigned i = 0; i < o->ntags; i++) size += 4 + strlen(o->tags[i]);
-    if (!oldn && !o->ntags) return 0;
-    if (size >= 1u << 24) { fputs("tags too big for a FLAC metadata block\n", stderr); return 0; }
+    if (size >= 1u << 24) { say(stderr, "%s", "tags too big for a FLAC metadata block\n"); return 0; }
     uint8_t *b = malloc(size), *q = b;
     if (!b) return 0;
     put32le(q, sizeof vendor - 1); memcpy(q + 4, vendor, sizeof vendor - 1); q += 4 + sizeof vendor - 1;
     put32le(q, oldn + o->ntags); q += 4;
-    if (oldat) { memcpy(q, old + oldat, oldlen - oldat); q += oldlen - oldat; }
+    if (oldend > oldat) { memcpy(q, old + oldat, oldend - oldat); q += oldend - oldat; }
     for (unsigned i = 0; i < o->ntags; i++) { uint32_t l = (uint32_t)strlen(o->tags[i]); put32le(q, l); memcpy(q + 4, o->tags[i], l); q += 4 + l; }
     *len = (uint32_t)size;
     return b;
@@ -511,14 +718,15 @@ static int encode(const char *name, const char *outname, const EncOpts *o)
     FlacoMt *mt = 0;
 #endif
     seek.pts = 0; seek.n = seek.used = 0;
-    if (!out || !blk || !blen || !btype || !e) { fputs("out of memory\n", stderr); fail = 1; goto done; }
-    if (!flaco_mem(&c)) { fprintf(stderr, "%s: %u channels, %u bits, %u Hz: not a format FLAC takes\n", name, c.channels, c.bits, c.rate); fail = 1; goto done; }
+    if (!out || !blk || !blen || !btype || !e) { say(stderr, "%s", "out of memory\n"); fail = 1; goto done; }
+    if (!flaco_mem(&c)) { say(stderr, "%s: %u channels, %u bits, %u Hz: not a format FLAC takes\n", name, c.channels, c.bits, c.rate); fail = 1; goto done; }
 
     /* the metadata after STREAMINFO: tags, pictures, blocks kept from a FLAC input, seek table, padding */
     {
         uint32_t l = 0;
         uint8_t *vc = comment_block(kept, o, &l);
-        if (vc) { blk[nb] = vc; blen[nb] = l; btype[nb++] = 4; }
+        if (!vc) { fail = 1; goto done; }
+        blk[nb] = vc; blen[nb] = l; btype[nb++] = 4;
         for (unsigned i = 0; kept && i < kept->n && nb < 60; i++) {
             unsigned t = kept->b[i].type;
             if (t == 0 || t == 1 || t == 3 || t == 4) continue;                  /* made anew */
@@ -562,7 +770,7 @@ static int encode(const char *name, const char *outname, const EncOpts *o)
     if (o->threads > 1) {
         size_t need = flaco_mt_mem(&c, o->threads);
         mem = malloc(need);
-        if (!mem || flaco_mt_init(&mt, &c, o->threads, mem, need, out_put, out)) { fprintf(stderr, "%s: cannot start the encoder\n", name); fail = 1; goto done; }
+        if (!mem || flaco_mt_init(&mt, &c, o->threads, mem, need, out_put, out)) { say(stderr, "%s: cannot start the encoder\n", name); fail = 1; goto done; }
         if (seek.pts) flaco_mt_on_frame(mt, on_frame);
         flaco_mt_streaminfo(mt, head + 8);
     } else
@@ -570,7 +778,7 @@ static int encode(const char *name, const char *outname, const EncOpts *o)
     {
         size_t need = flaco_mem(&c);
         mem = malloc(need);
-        if (!mem || flaco_init(e, &c, mem, need, out_put, out)) { fprintf(stderr, "%s: cannot start the encoder\n", name); fail = 1; goto done; }
+        if (!mem || flaco_init(e, &c, mem, need, out_put, out)) { say(stderr, "%s: cannot start the encoder\n", name); fail = 1; goto done; }
         if (seek.pts) e->on_frame = on_frame;
         flaco_streaminfo(e, head + 8);
     }
@@ -595,7 +803,7 @@ static int encode(const char *name, const char *outname, const EncOpts *o)
         int32_t *il = malloc((size_t)fin.d.info.max_block * ch * sizeof *il);
         if (!il) { fail = 1; goto done; }
         for (long n; r >= 0 && (n = flacod_frame(&fin.d)) != 0; ) {
-            if (n < 0) { fprintf(stderr, "%s: %s near sample %llu\n", name, derr(n), (unsigned long long)fin.d.sample); r = -1; break; }
+            if (n < 0) { say(stderr, "%s: %s near sample %llu\n", name, derr(n), (unsigned long long)fin.d.sample); r = -1; break; }
             for (long i = 0; i < n; i++)
                 for (unsigned k = 0; k < ch; k++) il[(size_t)i * ch + k] = fin.d.out[k][i];
             r = ENC(, il, (size_t)n);
@@ -616,7 +824,7 @@ static int encode(const char *name, const char *outname, const EncOpts *o)
         for (uint64_t left = win.frames; r >= 0 && (left || win.unknown); ) {
             size_t want = !win.unknown && left < N ? (size_t)left : N;
             size_t k = fread(native16 ? (void *)s16 : (void *)raw, frame, want, win.f);
-            if (k < want && !win.unknown) { fprintf(stderr, "%s: the data ends early\n", name); r = -1; break; }
+            if (k < want && !win.unknown) { say(stderr, "%s: the data ends early\n", name); r = -1; break; }
             if (!k) break;
             if (native16) r = ENC(_s16, s16, k);
             else if (!shift && bytes >= 2) r = ENC(_pcm, raw, k);
@@ -639,27 +847,26 @@ static int encode(const char *name, const char *outname, const EncOpts *o)
     else
 #endif
     { end = flaco_finish(e); flaco_streaminfo(e, head + 8); }
-    if (r < 0 || end || out_flush(out)) { fprintf(stderr, "%s: %s\n", name, r < 0 || end == FLACO_ERR_IO ? "write or read error" : "encoder error"); fail = 1; goto done; }
+    if (r < 0 || end || out_flush(out)) { say(stderr, "%s: %s\n", name, r < 0 || end == FLACO_ERR_IO ? "write or read error" : "encoder error"); fail = 1; goto done; }
     /* STREAMINFO and the seek table, complete now (not on standard output) */
     if (out->f != stdout) {
-        if (fseek64(out->f, 8, SEEK_SET) || fwrite(head + 8, 1, 34, out->f) != 34) { fprintf(stderr, "%s: write error\n", target); fail = 1; goto done; }
+        if (fseek64(out->f, 8, SEEK_SET) || fwrite(head + 8, 1, 34, out->f) != 34) { say(stderr, "%s: write error\n", target); fail = 1; goto done; }
         if (seek.pts) {
             for (unsigned i = seek.used; i < seek.n; i++) { memset(seek.pts + 18 * i, 0xFF, 8); memset(seek.pts + 18 * i + 8, 0, 10); }   /* placeholders */
             uint64_t at = 42;
             for (unsigned i = 0; i < nb && btype[i] != 3; i++) at += 4 + (uint64_t)blen[i];
-            if (fseek64(out->f, (long long)(at + 4), SEEK_SET) || fwrite(seek.pts, 18, seek.n, out->f) != seek.n) { fprintf(stderr, "%s: write error\n", target); fail = 1; goto done; }
+            if (fseek64(out->f, (long long)(at + 4), SEEK_SET) || fwrite(seek.pts, 18, seek.n, out->f) != seek.n) { say(stderr, "%s: write error\n", target); fail = 1; goto done; }
         }
     }
-    if (out->f == stdout ? fflush(stdout) : fclose(out->f)) { fprintf(stderr, "%s: write error\n", target); out->f = 0; fail = 1; goto done; }
+    if (out->f == stdout ? fflush(stdout) : fclose(out->f)) { say(stderr, "%s: write error\n", target); out->f = 0; fail = 1; goto done; }
     if (out->f != stdout) out->f = 0;
     if (tmp) {
         if (from_flac) flac_close(&fin);
-        remove(outname);
-        if (rename(tmp, outname)) { fprintf(stderr, "%s: cannot replace (%s); the new file is %s\n", outname, strerror(errno), tmp); fail = 1; goto done; }
+        if (u8_replace(tmp, outname)) { say(stderr, "%s: cannot replace (%s); the new file is %s\n", outname, strerror(errno), tmp); fail = 1; goto done; }
     }
     if (!quiet) {
         double in_bytes = (double)taken * c.channels * ((c.bits + 7) / 8);
-        fprintf(stderr, "%s: %s, %llu samples, %.2f%% of the PCM\n", name, outname, (unsigned long long)taken,
+        say(stderr, "%s: %s, %llu samples, %.2f%% of the PCM\n", name, outname, (unsigned long long)taken,
                 in_bytes > 0 ? 100.0 * (double)(out->written + meta_at) / in_bytes : 0.0);
     }
     if (o->verify && strcmp(outname, "-")) {
@@ -674,15 +881,15 @@ static int encode(const char *name, const char *outname, const EncOpts *o)
             flac_close(&v);
         }
         quiet = q0;
-        if (bad || got != taken) { fprintf(stderr, "%s: VERIFY FAILED: the file written does not decode to the input\n", outname); fail = 1; }
-        else if (!quiet) fprintf(stderr, "%s: verified\n", outname);
+        if (bad || got != taken) { say(stderr, "%s: VERIFY FAILED: the file written does not decode to the input\n", outname); fail = 1; }
+        else if (!quiet) say(stderr, "%s: verified\n", outname);
     }
 done:
 #ifdef FLACO_THREADS
     if (mt) flaco_mt_finish(mt);
 #endif
     if (out && out->f && out->f != stdout) fclose(out->f);
-    if (fail && tmp) remove(tmp);
+    if (fail && tmp) u8_remove(tmp);
     if (from_flac && !tmp) flac_close(&fin);
     else if (from_flac && fin.f) flac_close(&fin);
     if (!from_flac && win.f && win.f != stdin) fclose(win.f);
@@ -694,7 +901,56 @@ done:
 
 /* ------------------------------------------------------------------ the command line */
 
-int main(int argc, char **argv)
+/* the files named on the command line. On Windows the shell leaves wildcards to the program
+ * (which, reading the UTF-16 command line itself, no longer gets the C runtime's expansion), so
+ * a name with * or ? is expanded here, sorted; one that matches nothing is kept as typed. Names
+ * made here last as long as the program. */
+typedef struct { const char **v; unsigned n, cap; } Names;
+static int add_name(Names *l, const char *s)
+{
+    if (l->n == l->cap) {
+        unsigned cap = l->cap ? 2 * l->cap : 16;
+        const char **v = realloc((void *)l->v, cap * sizeof *v);
+        if (!v) { say(stderr, "%s", "flaco: out of memory\n"); return 1; }
+        l->v = v; l->cap = cap;
+    }
+    l->v[l->n++] = s;
+    return 0;
+}
+#if defined(_WIN32)
+static int name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
+static int add_operand(Names *l, const char *s)
+{
+    if (!strpbrk(s, "*?")) return add_name(l, s);
+    wchar_t *w = wide_name(s);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = w ? FindFirstFileW(w, &fd) : INVALID_HANDLE_VALUE;
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return add_name(l, s);
+    size_t dir = 0;                                         /* the folder part, kept as typed */
+    for (size_t i = 0; s[i]; i++) if (s[i] == '/' || s[i] == '\\' || (s[i] == ':' && i == 1)) dir = i + 1;
+    const unsigned first = l->n;
+    int r = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        char *n = utf16_to_8(fd.cFileName), *full = n ? malloc(dir + strlen(n) + 1) : 0;
+        if (!full) { free(n); say(stderr, "%s", "flaco: out of memory\n"); r = 1; break; }
+        memcpy(full, s, dir);
+        strcpy(full + dir, n);
+        free(n);
+        if ((r = add_name(l, full)) != 0) break;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (r) return r;
+    if (l->n == first) return add_name(l, s);
+    qsort((void *)(l->v + first), l->n - first, sizeof *l->v, name_cmp);
+    return 0;
+}
+#else
+#define add_operand add_name                                /* (the shell has expanded them) */
+#endif
+
+static int run(int argc, char **argv)
 {
     enum { ENCODE, DECODE, TEST, LIST } mode = ENCODE;
     EncOpts o = { 5, 0, 1, 0, 0, 0, 0, 10.0, 8192, 1, 0 };
@@ -702,16 +958,15 @@ int main(int argc, char **argv)
     int raw = 0;
     unsigned dflags = FLACOD_CRC | FLACOD_MD5, pic_type = 3;
     uint64_t skip = 0, until = 0;
-    const char **files = calloc((size_t)argc, sizeof *files);
+    Names fl = { 0, 0, 0 };
     o.tags = calloc((size_t)argc, sizeof *o.tags);
     o.pics = calloc((size_t)argc, sizeof *o.pics);
-    unsigned nf = 0;
-    if (!files || !o.tags || !o.pics) return 1;
+    if (!o.tags || !o.pics) return 1;
     for (int a = 1; a < argc; a++) {
         const char *s = argv[a];
         const int more = a + 1 < argc;
-        if (s[0] != '-' || !s[1]) { files[nf++] = s; continue; }
-        if (!strcmp(s, "--")) { while (++a < argc) files[nf++] = argv[a]; break; }
+        if (s[0] != '-' || !s[1]) { if (add_operand(&fl, s)) return 1; continue; }
+        if (!strcmp(s, "--")) { while (++a < argc) if (add_operand(&fl, argv[a])) return 1; break; }
         if (s[1] >= '0' && s[1] <= '9' && (!s[2] || (!strcmp(s + 1, "10")))) o.level = atoi(s + 1);
         else if (!strcmp(s, "-d") || !strcmp(s, "--decode")) mode = DECODE;
         else if (!strcmp(s, "-t") || !strcmp(s, "--test")) mode = TEST;
@@ -723,19 +978,22 @@ int main(int argc, char **argv)
             o.threads = j > 0 ? (unsigned)j : flaco_mt_cpus();
             if (o.threads > FLACO_MT_MAX_THREADS) o.threads = FLACO_MT_MAX_THREADS;
 #else
-            if (j != 1) fputs("flaco: built without threads, -j has no effect\n", stderr);
+            if (j != 1) say(stderr, "%s", "flaco: built without threads, -j has no effect\n");
 #endif
         }
         else if (!strcmp(s, "-T") && more) {
             const char *t = argv[++a], *eq = strchr(t, '=');
-            if (!eq || eq == t) { fprintf(stderr, "flaco: -T wants NAME=VALUE, not \"%s\"\n", t); return 2; }
+            if (!eq || eq == t) { say(stderr, "flaco: -T wants NAME=VALUE, not \"%s\"\n", t); return 2; }
+            for (const char *k = t; k < eq; k++)
+                if (*k < 0x20 || *k > 0x7D || *k == '=') { say(stderr, "flaco: -T: a tag name is printable ASCII but '=' (RFC 9639 8.6), not \"%.*s\"\n", (int)(eq - t), t); return 2; }
+            if (!is_utf8(t)) { say(stderr, "%s", "flaco: -T: tags are UTF-8 (RFC 9639 8.6); this one is not (is the terminal set to UTF-8?)\n"); return 2; }
             o.tags[o.ntags++] = t;
         }
         else if (!strcmp(s, "--picture") && more) { o.pics[o.npics].file = argv[++a]; o.pics[o.npics++].type = pic_type; pic_type = 3; }
-        else if (!strcmp(s, "--picture-type") && more) { pic_type = (unsigned)atoi(argv[++a]); if (pic_type > 20) { fputs("flaco: picture types are 0 to 20\n", stderr); return 2; } }
+        else if (!strcmp(s, "--picture-type") && more) { pic_type = (unsigned)atoi(argv[++a]); if (pic_type > 20) { say(stderr, "%s", "flaco: picture types are 0 to 20\n"); return 2; } }
         else if (!strcmp(s, "-S") && more) o.seek_s = atof(argv[++a]);
         else if (!strcmp(s, "--no-seektable")) o.seek_s = 0;
-        else if (!strcmp(s, "--padding") && more) { o.padding = atol(argv[++a]); if (o.padding < 0 || o.padding >= 1L << 24) { fputs("flaco: padding is 0 to 16777215 bytes\n", stderr); return 2; } }
+        else if (!strcmp(s, "--padding") && more) { o.padding = atol(argv[++a]); if (o.padding < 0 || o.padding >= 1L << 24) { say(stderr, "%s", "flaco: padding is 0 to 16777215 bytes\n"); return 2; } }
         else if (!strcmp(s, "--no-padding")) o.padding = 0;
         else if (!strcmp(s, "--no-keep")) o.keep = 0;
         else if (!strcmp(s, "-V") || !strcmp(s, "--verify")) o.verify = 1;
@@ -747,12 +1005,14 @@ int main(int argc, char **argv)
         else if (!strcmp(s, "-o") && more) outname = argv[++a];
         else if (!strcmp(s, "-f") || !strcmp(s, "--force")) force = 1;
         else if (!strcmp(s, "-s") || !strcmp(s, "--silent")) quiet = 1;
-        else if (!strcmp(s, "--version")) { printf("flaco %s (decoder %s)\n", FLACO_VERSION, flacod_version()); return 0; }
-        else if (!strcmp(s, "-h") || !strcmp(s, "--help")) { fputs(USAGE, stdout); return 0; }
-        else { fprintf(stderr, "flaco: unknown option %s (flaco --help)\n", s); return 2; }
+        else if (!strcmp(s, "--version")) { say(stdout, "flaco %s (decoder %s)\n", FLACO_VERSION, flacod_version()); return 0; }
+        else if (!strcmp(s, "-h") || !strcmp(s, "--help")) { say(stdout, "%s", USAGE); return 0; }
+        else { say(stderr, "flaco: unknown option %s (flaco --help)\n", s); return 2; }
     }
-    if (!nf) { fputs(USAGE, stderr); return 2; }
-    if (o.level < 0 || o.level > 10) { fputs("flaco: levels are -0 to -10\n", stderr); return 2; }
+    const char **files = fl.v;
+    unsigned nf = fl.n;
+    if (!nf) { say(stderr, "%s", USAGE); return 2; }
+    if (o.level < 0 || o.level > 10) { say(stderr, "%s", "flaco: levels are -0 to -10\n"); return 2; }
     /* two names, the second for output: "in.wav out.flac", "in.flac out.flac", "in.flac out.wav" */
     if (!outname && nf == 2 && (mode == ENCODE || mode == DECODE)) {
         const char *b = files[1];
@@ -761,7 +1021,7 @@ int main(int argc, char **argv)
         if (mode == ENCODE && !is_out && ends_withi(files[0], ".flac") && ends_withi(b, ".flac") && !exists(b)) is_out = 1;
         if (is_out) { outname = b; nf = 1; }
     }
-    if (outname && nf > 1) { fputs("flaco: -o goes with one input\n", stderr); return 2; }
+    if (outname && nf > 1) { say(stderr, "%s", "flaco: -o goes with one input\n"); return 2; }
     int fail = 0;
     for (unsigned i = 0; i < nf; i++) {
         const char *in = files[i];
@@ -774,14 +1034,36 @@ int main(int argc, char **argv)
         } else {
             char *made = 0;
             if (!outname) {
-                if (!strcmp(in, "-")) { fputs("flaco: from standard input, name the output with -o\n", stderr); fail = 1; continue; }
+                if (!strcmp(in, "-")) { say(stderr, "%s", "flaco: from standard input, name the output with -o\n"); fail = 1; continue; }
                 made = swap_ext(in, ".flac");
-                if (made && !strcmp(made, in) && !force) { fprintf(stderr, "%s: would replace itself (-f to re-encode in place)\n", in); free(made); fail = 1; continue; }
+                if (made && !strcmp(made, in) && !force) { say(stderr, "%s: would replace itself (-f to re-encode in place)\n", in); free(made); fail = 1; continue; }
             }
             fail |= encode(in, outname ? outname : made, &o);
             free(made);
         }
     }
-    free(files); free(o.tags); free(o.pics);
+    free(fl.v); free(o.tags); free(o.pics);
     return fail;
+}
+
+int main(int argc, char **argv)
+{
+#if defined(_WIN32)
+    /* the command line as Windows keeps it, UTF-16, made UTF-8 (see "file names" above) */
+    int wargc = 0;
+    wchar_t **wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (wargv && wargc > 0) {
+        char **u = calloc((size_t)wargc + 1, sizeof *u);
+        int r = 1, ok = u != 0;
+        for (int i = 0; ok && i < wargc; i++) ok = (u[i] = utf16_to_8(wargv[i])) != 0;
+        LocalFree(wargv);
+        if (ok) r = run(wargc, u);
+        else say(stderr, "%s", "flaco: out of memory\n");
+        for (int i = 0; u && i < wargc; i++) free(u[i]);
+        free(u);
+        return r;
+    }
+    if (wargv) LocalFree(wargv);
+#endif
+    return run(argc, argv);
 }

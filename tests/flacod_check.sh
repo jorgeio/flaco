@@ -11,6 +11,7 @@
 cd "$(dirname "$0")/.." || exit 2
 B=${1:-build}
 P="$B/flaco"
+V=$(sed -n 's/^#define FLACO_VERSION "\(.*\)"$/\1/p' src/flaco.h)
 [ -x "$P" ] || { echo "flacod_check: build $P first (make test-dec)"; exit 2; }
 T=$(mktemp -d)
 trap 'rm -r "$T"' EXIT
@@ -96,8 +97,18 @@ l=$("$P" --list "$T/e2.flac")
 for want in "vendor \"flaco " "TITLE=Prueba" "ARTIST=flaco" "ALBUM=Otra" "image/png, 3x2"; do
   case "$l" in *"$want"*) ;; *) echo "  flaco FLAC to FLAC: no \"$want\" in --list"; bad=$((bad + 1)) ;; esac
 done
-if command -v flac >/dev/null; then flac -s -t "$T/e1.flac" "$T/e2.flac" || { echo "  flac -t: rejects flaco's metadata"; bad=$((bad + 1)); }; fi
+# every file names its encoder, also without tags, and FLAC to FLAC replaces the old vendor string
+"$P" -s -f --no-padding --no-seektable "$w" -o "$T/plain.flac" && "$P" --list "$T/plain.flac" | grep -q "vendor \"flaco $V\"" ||
+  { echo "  flaco: no vendor string \"flaco $V\" in a file without tags"; bad=$((bad + 1)); }
+"$P" --list "$T/e2.flac" | grep -q "vendor \"flaco $V\"" || { echo "  flaco FLAC to FLAC: vendor string not \"flaco $V\""; bad=$((bad + 1)); }
+# file and directory names outside ASCII, a tag outside ASCII, re-encoding in place
+u="$T/carpeta ñ 日本/música Ωμέγα 🎵"
+mkdir -p "$T/carpeta ñ 日本" && cp "$w" "$u.wav" &&
+  "$P" -s -f -V -T "TITLE=Canción 日本語 🎵" "$u.wav" && "$P" -s -f -0 "$u.flac" && [ ! -e "$u.flac.flaco-tmp" ] &&
+  "$P" -s -f -d "$u.flac" "$u out.wav" && cmp -s "$u out.wav" "$w" && "$P" --list "$u.flac" | grep -q "TITLE=Canción 日本語 🎵" ||
+  { echo "  flaco: names or tags outside ASCII"; bad=$((bad + 1)); }
+if command -v flac >/dev/null; then flac -s -t "$T/e1.flac" "$T/e2.flac" "$T/plain.flac" "$u.flac" || { echo "  flac -t: rejects flaco's metadata"; bad=$((bad + 1)); }; fi
 "$P" -s -f -8 -j 1 "$w" -o "$T/j1.flac" && "$P" -s -f -8 -j 3 "$w" -o "$T/j3.flac" && cmp -s "$T/j1.flac" "$T/j3.flac" ||
   { echo "  flaco -j 3: other bytes than one thread"; bad=$((bad + 1)); }
-n=$((n + 4))
+n=$((n + 7))
 [ $bad = 0 ] && echo "test-dec: PASS ($n checks on $made files)" || { echo "test-dec: FAIL ($bad)"; exit 1; }

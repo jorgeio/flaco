@@ -13,8 +13,12 @@
 
 #define FLACO_VERSION_MAJOR 0
 #define FLACO_VERSION_MINOR 1
-#define FLACO_VERSION_PATCH 0
-#define FLACO_VERSION "0.1.0"
+#define FLACO_VERSION_PATCH 1
+#define FLACO_VERSION "0.1.1"
+/* The vendor string for a file's VORBIS_COMMENT block (RFC 9639 8.6), naming the encoder and its
+ * version as other encoders do ("reference libFLAC 1.5.0 20250211"). The library writes no
+ * metadata itself; the flaco program and examples/encode_simple.c write it with this. */
+#define FLACO_VENDOR_STRING "flaco " FLACO_VERSION
 /* Until 1.0 a minor version may change the interface; from 1.0 on, only a major one does. */
 
 #define FLACO_MAX_CHANNELS 8
