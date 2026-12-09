@@ -144,7 +144,7 @@ jobs:
               sh tools/release/sig.sh dist/flaco ${{ matrix.name }} run
             fi
             chown -R '"$(id -u):$(id -g)"' dist out build ut 2>/dev/null || true'
-      - name: same bytes (AVX2: on this machine, if it has AVX2)
+      - name: same bytes (AVX2 build, on this machine if it has AVX2)
         if: ${{ matrix.avx2 }}
         run: sh tools/release/sig.sh dist/flaco ${{ matrix.name }} avx2
       - name: package
