@@ -1433,8 +1433,8 @@ static int res_pass(Flaco *e, const Src *s, uint32_t n, Plan *subplan, int pass,
             }
         }
         if (peek && pos + m < n) {
-            memcpy(e->work, x + m - HIST,
-                   HIST * sizeof *x); /* (the samples were still wanted above) */
+            /* (the samples were still wanted above) */
+            memcpy(e->work, x + m - HIST, HIST * sizeof *x);
         }
     }
     if (sum) {
@@ -1478,8 +1478,8 @@ typedef struct {
     int64_t r[4][ORD + 1]; /* autocorrelations: left, right, mid, side, or one channel's in r[0] */
     int64_t a[ORD + 1], b[ORD + 1], c[ORD + 1], err[ORD + 1];
     Lpc lp[4], lpx, lpy;
-    int64_t ra[4][ORD + 1],
-        rb[4][ORD + 1]; /* the same for each half of the block (levels with more tapers) */
+    /* the same for each half of the block (levels with more tapers) */
+    int64_t ra[4][ORD + 1], rb[4][ORD + 1];
     uint64_t w2a, w2b;
     int sh[4];
 } LpcMem;
@@ -1656,8 +1656,8 @@ static int autocorr(Flaco *e, const Src *s, int kind, uint32_t n, uint32_t from,
             }
         }
         if (i < m) {
-            const uint16_t *w =
-                e->win + (len - 1 - pos); /* weights run backwards on the way down */
+            /* weights run backwards on the way down */
+            const uint16_t *w = e->win + (len - 1 - pos);
             if (narrow) {
                 for (ptrdiff_t j = (ptrdiff_t)i; j < (ptrdiff_t)m; j++) {
                     a[j] = (a[j] * (int32_t)w[-j]) >> sh;
@@ -1817,8 +1817,8 @@ static uint64_t lpc_est_z(int64_t E, int sr, int sh, uint64_t w2, uint32_t cnt)
     } else {
         q = s2 <= -64 ? 0 : q >> -s2;
     }
-    return ((uint64_t)isqrt64(q) * cnt) >>
-           8; /* mean folded residual = sqrt(2 * variance) for a Laplace source */
+    /* mean folded residual = sqrt(2 * variance) for a Laplace source */
+    return ((uint64_t)isqrt64(q) * cnt) >> 8;
 }
 
 /* quantise one order's predictor, run it, and keep the plan if it is the smallest so far */
@@ -1937,8 +1937,8 @@ static void lpc_solve(const Flaco *e, const int64_t *r, int maxo, int sh, uint64
          * fine coefficients and an ordinary one does not pay for bits that buy nothing. (Any one
          * fixed precision lost to this on every file tried: 12 bits by 0.03-0.04% on a library of
          * 72 tracks, where 13 and 14 were worse still, while a quiet solo track wanted 14.) */
-        const uint64_t q =
-            (uint64_t)err[0] / (((uint64_t)err[m] >> 12) + 1); /* 2^12 times the gain */
+        /* 2^12 times the gain */
+        const uint64_t q = (uint64_t)err[0] / (((uint64_t)err[m] >> 12) + 1);
         g2 = 2 * (bitlen64(q) - 13);
         if (q < ((uint64_t)1 << 31) && bitlen64(q * q) > 2 * bitlen64(q) - 1) {
             g2++; /* half bits */
@@ -1946,8 +1946,8 @@ static void lpc_solve(const Flaco *e, const int64_t *r, int maxo, int sh, uint64
         if (g2 < 0) {
             g2 = 0;
         }
-        f = (g2 + 2 * lgn - 8) /
-            4; /* g2 in half bits; rounded up, less the half bit that measured best */
+        /* g2 in half bits; rounded up, less the half bit that measured best */
+        f = (g2 + 2 * lgn - 8) / 4;
         if (f < 4) {
             f = 4;
         }
@@ -2088,8 +2088,8 @@ static void plan(Flaco *e, const Src *s, int kind, uint32_t n, const Stat *st, L
             }
         }
     }
-    if (subplan->bits < verb &&
-        subplan->bits + (n >> 1) + 256 >= verb) { /* too close to call from an estimate: count */
+    /* too close to call from an estimate: count */
+    if (subplan->bits < verb && subplan->bits + (n >> 1) + 256 >= verb) {
         uint64_t exact;
         if (e->ready != subplan->serial) {
             res_pass(e, s, n, subplan, PASS_SUM, 0);
@@ -2177,8 +2177,8 @@ static void refine(Flaco *e, const Src *s, int kind, uint32_t n, const Stat *st,
     if (best.bits >= subplan->bits) {
         return;
     }
-    if (best.bits + (n >> 1) + 256 >=
-        verb) { /* as in plan: too close to verbatim to go by an estimate */
+    /* as in plan: too close to verbatim to go by an estimate */
+    if (best.bits + (n >> 1) + 256 >= verb) {
         uint64_t exact;
         if (e->ready != best.serial) {
             res_pass(e, s, n, &best, PASS_SUM, 0);
@@ -2241,8 +2241,8 @@ static void frame_header(Flaco *e, uint32_t n, int chan)
 {
     uint8_t h[16];
     int k = 0, bc;
-    uint64_t f =
-        VBS(e) ? e->samples : e->frames; /* the frame's number, or its first sample's (9.1.5) */
+    /* the frame's number, or its first sample's (9.1.5) */
+    uint64_t f = VBS(e) ? e->samples : e->frames;
     uint32_t crc = 0;
     if (n == 192) {
         bc = 1;
@@ -2361,10 +2361,10 @@ static int frame(Flaco *e, const Src *s, uint32_t n, FramePlan *fp_)
             const int lpc_on = ORD && e->stereo == 2 && e->max_order && n >= 128;
             if (lpc_on) {
                 /* linear prediction's promise for all four, from three correlations: mid's follows
-             * from the others, since 4 mid^2 + side^2 = 2 (left^2 + right^2) at every lag.
-             * That is the exact half sum's; the mid channel as coded is rounded down, which
-             * adds noise of variance 1/16 that the predictor has to know about (without it,
-             * files came out 0.14% larger) */
+                 * from the others, since 4 mid^2 + side^2 = 2 (left^2 + right^2) at every lag.
+                 * That is the exact half sum's; the mid channel as coded is rounded down, which
+                 * adds noise of variance 1/16 that the predictor has to know about (without it,
+                 * files came out 0.14% larger) */
                 int64_t(*const r)[ORD + 1] = lpc_workspace->r;
                 uint64_t w2 = 0;
                 const int maxo = lpc_maxo(e, n),
@@ -2548,10 +2548,9 @@ static Src src_at(const Src *s, uint32_t off)
 
 static int vb_search(Flaco *e, const Src *s, uint32_t n, int depth, int *cnt, uint64_t *bits)
 {
-    FramePlan *const whole = e->vb,
-                     *const leaf =
-                         whole +
-                         VB_DEPTH; /* (a whole block's plan for each depth, then the leaves) */
+    FramePlan *const whole = e->vb, *const leaf =
+                                        /* (a whole block's plan for each depth, then the leaves) */
+                                    whole + VB_DEPTH;
     const int at = *cnt;
     FramePlan *const w = depth < VB_DEPTH ? &whole[depth] : &leaf[at];
     int r;
@@ -2633,8 +2632,8 @@ static int encode_block(Flaco *e, const Src *s, uint32_t n)
             e->vbs = 0; /* (if it is all there is, that is a stream of one block size) */
         }
     }
-    if (!(e->flags & FLACO_NO_MD5) &&
-        e->hashed < n) { /* (flaco_encode_pcm hashes as it takes the bytes in) */
+    /* (flaco_encode_pcm hashes as it takes the bytes in) */
+    if (!(e->flags & FLACO_NO_MD5) && e->hashed < n) {
         Src t = *s;
         if (t.p16) {
             t.p16 += (size_t)e->hashed * t.ch;

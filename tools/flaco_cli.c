@@ -926,8 +926,9 @@ static void on_frame(void *user, uint64_t sample, uint64_t offset, uint32_t samp
     (void)bytes;
     while (seek.used < seek.n && seek.next < sample + samples) {
         uint8_t *p = seek.pts + 18 * seek.used;
+        /* that frame again */
         if (seek.used && be32(p - 18) == (uint32_t)(sample >> 32) &&
-            be32(p - 14) == (uint32_t)sample) { /* that frame again */
+            be32(p - 14) == (uint32_t)sample) {
             seek.next += seek.every;
             continue;
         }

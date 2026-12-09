@@ -889,7 +889,7 @@ static void fixed_restore(int32_t *x, uint32_t n, uint32_t order)
             }                                                                                       \
         } else {                                                                                    \
             /* any order: the taps from the fourth on by a jump into the list; the newest three   \
-         * samples stay in registers (a zero coefficient where the order is under three) */ \
+             * samples stay in registers (a zero coefficient where the order is under three) */ \
             int32_t s1 = x[-1], s2 = order > 1 ? x[-2] : 0, s3 = order > 2 ? x[-3] : 0;             \
             for (int32_t *end = x + n; x < end; x++) {                                              \
                 T sum = 0;                                                                          \
@@ -1007,8 +1007,8 @@ static void restore(int32_t *x, uint32_t n, const int32_t *c, uint32_t order, in
     }
 #if BBW == 64
     else {
-        lpc_restore64(x, n, c, shift,
-                      order); /* (a 64-bit multiply costs these machines nothing extra) */
+        /* (a 64-bit multiply costs these machines nothing extra) */
+        lpc_restore64(x, n, c, shift, order);
     }
     (void)wide;
 #else
@@ -1619,8 +1619,8 @@ COLD static void decorrelate33(int32_t *a, int32_t *b, uint32_t n, uint32_t chan
             b[i] = (int32_t)(uint32_t)((uint64_t)(int64_t)a[i] - (uint64_t)side);
         } else {
             int64_t mid = (int64_t)((uint64_t)(int64_t)a[i] << 1) | (side & 1);
-            a[i] = (int32_t)(uint32_t)((uint64_t)(mid + side) >>
-                                       1); /* (bits 1..32 of the sum: the low 32 of >> 1) */
+            /* (bits 1..32 of the sum: the low 32 of >> 1) */
+            a[i] = (int32_t)(uint32_t)((uint64_t)(mid + side) >> 1);
             b[i] = (int32_t)(uint32_t)((uint64_t)(mid - side) >> 1);
         }
     }
@@ -1723,8 +1723,8 @@ static long frame(Flacod *d)
             (uint16_t)(((uint32_t)d->crc << 8 ^ crc16_tab[0][(d->crc >> 8) ^ got_crc8]) & 0xFFFF);
         d->crc_from = pos(d);
         d->tail_n = 0;
-        if (d->crc_from <
-            d->buf_off) { /* bytes of the buffer before this one, still in the cache */
+        /* bytes of the buffer before this one, still in the cache */
+        if (d->crc_from < d->buf_off) {
             uint32_t k = (uint32_t)(d->buf_off - d->crc_from);
             for (uint32_t i = 0; i < k; i++) {
                 d->tail[i] = (uint8_t)(d->cache >> (BBW - 8 - 8 * i));
