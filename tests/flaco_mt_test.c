@@ -103,7 +103,7 @@ static void both(const int32_t *pcm, size_t frames, FlacoConfig c, const char *n
 /* voices of slow circles (steady tones, which take long predictors) and noise: `loud` bits of
  * it. With `lean`, the second channel is the first and a little of another voice: right and
  * side coded together, each through another path of the encoder at 24 bits */
-static int32_t *signal(size_t frames, unsigned ch, int loud, int lean)
+static int32_t *make_signal(size_t frames, unsigned ch, int loud, int lean)
 {
     int32_t *pcm = malloc(frames * ch * sizeof *pcm);
     int32_t s[8][6], c[8][6];
@@ -149,7 +149,7 @@ int main(int argc, char **argv)
     };
     static const int levels[] = { 0, 2, 5, 8, 9, 10 };
     for (unsigned i = 0; i < (quick ? 2 : sizeof sig / sizeof *sig); i++) {
-        int32_t *pcm = signal(sig[i].frames, sig[i].ch, sig[i].loud, sig[i].lean);
+        int32_t *pcm = make_signal(sig[i].frames, sig[i].ch, sig[i].loud, sig[i].lean);
         if (sig[i].bits < 24) for (size_t j = 0; j < sig[i].frames * sig[i].ch; j++) {   /* (inside its bits for certain) */
             const int32_t lim = (int32_t)1 << (sig[i].bits - 1);
             if (pcm[j] >= lim) pcm[j] = lim - 1; else if (pcm[j] < -lim) pcm[j] = -lim;
@@ -175,7 +175,7 @@ int main(int argc, char **argv)
     /* errors */
     {
         FlacoConfig c = { 2, 16, 44100, 0, 5, 0, 0 }, bad = c;
-        int32_t *pcm = signal(40000, 2, 14, 0);
+        int32_t *pcm = make_signal(40000, 2, 14, 0);
         int16_t s16[64] = { 0 };
         FlacoMt *m;
         Out o = {0};
