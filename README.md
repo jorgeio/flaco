@@ -44,6 +44,33 @@ build/flaco -d song.flac               # song.wav
 build/flaco -t *.flac                  # check every frame's CRC and the MD5 of the audio
 ```
 
+## Ready-made programs
+
+Each release on GitHub carries the `flaco` program built for:
+
+| File | For |
+|---|---|
+| `flaco-VERSION-windows-x64.zip` | Windows 10 and 11 on any 64-bit Intel or AMD processor |
+| `flaco-VERSION-windows-x64-avx2.zip` | the same, faster, for processors with AVX2 (Intel since 2013, AMD since 2015) |
+| `flaco-VERSION-windows-x86.zip` | 32-bit Windows |
+| `flaco-VERSION-windows-arm64.zip` | Windows on ARM |
+| `flaco-VERSION-macos-universal.tar.gz` | macOS 10.13 or later, Apple silicon and Intel in one program |
+| `flaco-VERSION-linux-x64.tar.gz`, `-linux-x64-avx2` | Linux on 64-bit Intel or AMD; static, so any distribution |
+| `flaco-VERSION-linux-arm64.tar.gz`, `-linux-armv7` | Linux on 64-bit and 32-bit ARM (Raspberry Pi and the like); static |
+| `flaco-VERSION-linux-riscv64.tar.gz` | Linux on RISC-V; static |
+| `flaco-VERSION.tar.gz` | the source |
+
+Every build writes the same bytes for the same input and level; the release workflow checks it
+by encoding one signal at four levels in each build and comparing them. `SHA256SUMS.txt` lists
+the checksum of every file. The programs are not signed: on macOS, clear the quarantine flag
+(`xattr -d com.apple.quarantine flaco`) or allow it in System Settings; on Windows, SmartScreen
+may ask once.
+
+File names in any language work on every system. On Windows the program reads its arguments
+as UTF-16 and opens files through the wide-character calls, so names outside the system's code
+page, paths longer than 260 characters and wildcards (`flaco -8 *.wav` in `cmd.exe`) work, and
+names print correctly in the console. Tags are UTF-8 as FLAC requires.
+
 ## The program
 
 ```
@@ -72,7 +99,8 @@ Input is WAVE (integer PCM, 1 to 8 channels, 4 to 32 bits, WAVE_FORMAT_EXTENSIBL
 FLAC. Re-encoding a FLAC file keeps its tags, pictures, cue sheet and application blocks, and
 writes a new seek table and padding; giving the same name for input and output replaces the
 file only once the new one is complete. Written to standard output, a file has no seek table
-and no MD5 (there is no going back to fill them in).
+and no MD5 (there is no going back to fill them in). Every file carries a Vorbis comment block whose
+vendor string names the encoder and its version (`flaco 0.1.1`), as other encoders do.
 
 ## Numbers
 
@@ -269,6 +297,14 @@ Every switch writes the same bytes as the full build at the levels it keeps.
 an external test harness (`DH=path/to/harness`; `harness/` holds flaco's adapters for it).
 `tools/winbench` is a self-contained runner for Windows that times every level against
 flac.exe, FLACCL and FFmpeg on a folder of music.
+
+## Reading the source
+
+[docs/SOURCE-MAP.md](docs/SOURCE-MAP.md) is a map of the source: which function does what,
+where the hot paths are and what must not change. [docs/PORTABILITY.md](docs/PORTABILITY.md)
+lists what the code relies on from C99 and the compiler. [docs/VERIFICATION.md](docs/VERIFICATION.md)
+says how a change is proved not to change the output, speed or size, and
+[docs/DEFERRED.md](docs/DEFERRED.md) lists the larger changes held back for that reason.
 
 ## Licence
 
