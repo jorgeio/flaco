@@ -98,6 +98,29 @@ typedef struct {
     uint8_t buf[64];
 } FlacoMd5;
 
+/* The encoder's state. Its members are the encoder's own: set them only as this header says
+ * (on_frame), read them only through the functions below. The layout may change between minor
+ * versions before 1.0. For readers of flaco.c, what the less obvious ones hold:
+ *   max_order, pmax ... highest linear-prediction order and finest Rice partition order the
+ *                       level allows; stereo, search, prec, tapers, gate: the level's settings
+ *                       (the table `levels` in flaco.c)
+ *   kmax .............. the largest Rice parameter used (14 or 30)
+ *   buf16 ............. the block buffer (pcm) holds 16-bit samples
+ *   finished, ended ... flaco_finish was called; a short block (the stream's last) was coded
+ *   err ............... the first error, returned by every call after it
+ *   sums, lpc, win, res, vb, pcm, c16: the parts of the caller's memory (see setup in flaco.c);
+ *                       res_n: residual samples res holds (0: room for a chunk only)
+ *   have, hashed ...... samples in the block buffer; how many of them the MD5 has seen
+ *   win_n, win_w2 ..... the length the taper weights in win are for, and their squares' sum
+ *   vbs, gx, gw, min_block, max_block, last_block: varying block sizes (levels 9 and 10)
+ *   acc, fill ......... the bit writer: bits not yet in buf, and how many; n: bytes in buf;
+ *                       bytes: bytes written in all; crc, crc_from: the frame's CRC-16 so far,
+ *                       and the byte of buf it has reached
+ *   samples, frames ... per channel so far; frames so far (the next frame's number)
+ *   serial, ready, held which plan the partition sums and the stored residual belong to
+ *                       (see res_pass in flaco.c)
+ *   work, work16 ...... a chunk of one channel behind its history (HIST samples)
+ *   c16_* ............. the key of the channel copy in c16 (see res_pass in flaco.c) */
 typedef struct Flaco {
     /* set by flaco_init */
     uint8_t channels, bits, max_order, pmax, stereo, search, flags, buf16, prec, kmax, tapers, gate;

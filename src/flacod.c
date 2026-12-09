@@ -1,5 +1,38 @@
 /* flaco decoder. Copyright (c) 2026 Jorge Jimenez Ibarra. MIT licence: see LICENSE. */
-/* FLAC decoding, from RFC 9639. Section numbers below are that document's. */
+/* FLAC decoding, from RFC 9639. Section numbers below are that document's.
+ *
+ * ---- Map of this file, in order (docs/SOURCE-MAP.md has more) ----
+ *   compiler hints ........ FLACOD_CC: count-leading-zeros, COLD, SCALAR; none with FLACOD_PLAIN_C
+ *   CRC-16 and MD5 ........ crc16_run, md5_frame: the frame and stream checks (FLACOD_CHECKS)
+ *   bit reader ............ refill, fill, get, get_long, get_signed, unary, align: a cache of
+ *                           FLACOD_CACHE_BITS bits over the input buffer (or the caller's memory)
+ *   Rice codes ............ rice_run, residual: the residual of one partition at a time (9.2.7)
+ *   prediction ............ fixed_restore, restore (lpc_restore32/64, LPC_LOOP): the samples back
+ *                           from the residual (9.2.5, 9.2.6)
+ *   residual + prediction . residual_pred, fused_*: both in one loop (FLACOD_FUSED, 64-bit cache)
+ *   subframes ............. subframe: constant, verbatim, fixed, linear prediction (9.2)
+ *   frames ................ header_at, frame, decorrelate (left/side, side/right, mid/side, 4.2)
+ *   the stream ............ flacod_frame, flacod_mem, flacod_start
+ *   metadata .............. flacod_open, flacod_open_mem: "fLaC", ID3v2 skipped, blocks (8)
+ *   seeking ............... find_header, flacod_seek (FLACOD_SEEK)
+ *
+ * How damage is handled: the reader never reads outside the input; past the end it feeds zero
+ * bytes and counts them (pad), and past_end() tells when bits from there were used. A frame
+ * whose header, CRC-8, CRC-16 or contents do not add up is dropped with FLACOD_ERR_FRAME or
+ * FLACOD_ERR_CRC; the next call goes on from the next sync code, so a damaged file loses only
+ * its damaged frames. Every length and count read from the stream is checked against the
+ * frame's and the caller's limits (room, the block size in STREAMINFO) before it is used.
+ *
+ * ---- Glossary ----
+ *   cache, bits ... the bit cache and how many bits it holds; p, end: bytes not yet in it
+ *   buf, buf_off .. the buffer the reader is in, and its offset in the input
+ *   room .......... samples each channel's block[] holds (from flacod_mem's sizing)
+ *   bps ........... bits per sample of a subframe (one more for a side channel, less wasted bits)
+ *   crc_from, tail  how far the frame's CRC-16 has got; bytes of an earlier buffer not yet in it
+ *   next, seek_to . the sample after the last frame returned; after a seek, the sample to land on
+ *
+ * Figures in the comments are the developer's own measurements, kept as the reason for a
+ * choice, not guarantees. */
 #include "flacod.h"
 #include <string.h>
 

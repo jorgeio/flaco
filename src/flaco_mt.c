@@ -11,7 +11,21 @@
  * piece of work itself: `threads` threads work, none only waits.
  *
  * Nothing here decides anything about the bytes: that is all in flaco.c, which is the same code
- * on every thread. */
+ * on every thread.
+ *
+ * Map: the system's threads (Lock, Cond, Thread, for Windows and for POSIX); Job, Unit and the
+ * shared state (struct FlacoMt); code and hash (one piece of work), take and run (choosing and
+ * doing one, under the lock), unit_main (a started thread), turn (the calling thread: writes
+ * finished blocks in order, helps, waits), hand_over and feed (blocks in); then the memory
+ * (everything in the caller's memory, each part on a line of its own) and the interface.
+ *
+ * Invariants. Blocks are written strictly in the stream's order, and hashed strictly in order.
+ * A job (its samples and its output) is filled again only once it is both written and hashed:
+ * turn waits while fed - min(hashed, written) = jobs. Each worker's Flaco is used by one thread
+ * at a time. The counters (fed, coding, hashed, written) and each job's state change only under
+ * the lock. The bytes are those of one thread because every block is coded by the same flaco.c
+ * code from the same samples, told its block number by flaco_at. One lock and two conditions:
+ * keep that scheme. */
 #include <string.h>
 #include "flaco_mt.h"
 

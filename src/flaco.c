@@ -1,6 +1,59 @@
 /* flaco. Copyright (c) 2026 Jorge Jimenez Ibarra. MIT licence: see LICENSE. */
 /* FLAC encoder, written from RFC 9639. Section numbers in the comments are that document's.
- * Integer arithmetic only. See flaco.h for the interface and README.md for how it works. */
+ * Integer arithmetic only. See flaco.h for the interface and README.md for how it works.
+ *
+ * ---- Map of this file, in order (docs/SOURCE-MAP.md has more) ----
+ *   small helpers ......... bit lengths, integer square roots, 62-bit division, 128-bit products
+ *   MD5 of the audio ...... md5_pcm, md5_finish: the signature in STREAMINFO (8.2)
+ *   bits out, CRC-16 ...... put, put_s, put_rice: the bit writer; the frame CRC (9.3)
+ *   samples of a channel .. fetch, fetch16: left, right, mid or side, a chunk at a time
+ *   first look ............ collect: fixed predictors' sums, wasted bits, constant, peak (Stat)
+ *   Rice partitions ....... rice_est, choose_part: parameters and partition order from sums
+ *   residuals ............. res_fixed, res_lpc16/32/64, res_split, res_wide, and res_pass
+ *   linear prediction ..... autocorr, levinson, quantise, lpc_solve, try_lpc, plan_lpc
+ *   one channel ........... plan (fixed, linear prediction or verbatim), refine (more tapers)
+ *   writing ............... write_sub, frame_header, frame (the stereo choice), frame_end
+ *   varying block size .... vb_search, vb_block (levels 9 and 10)
+ *   the interface ......... setup (the memory layout), flaco_mem, flaco_init, flaco_encode...
+ *   out of order .......... flaco_at, flaco_flush, flaco_hash, flaco_account (for flaco_mt.c)
+ *
+ * A block's way through: encode_block -> frame -> for each channel, or for the four kinds of a
+ * stereo pair: collect (one pass over the samples) -> plan (cheap estimates first; exact sums
+ * only for candidates that can still win) -> refine (levels 6 and up) -> write_sub, whose
+ * res_pass(PASS_WRITE) writes the residual.
+ *
+ * ---- Glossary ----
+ *   kind ...... the channel a subframe codes: 0..7 the input's channels, K_MID or K_SIDE (4.2)
+ *   slot ...... a kind's row in LpcMem: 0 left (or the only channel), 1 right, 2 mid, 3 side
+ *   wasted .... low bits that are zero in every sample of the block (9.2.2); shifted out first
+ *   bsub ...... bits per sample of a subframe: the input's, one more for side, less wasted bits
+ *   M ......... one more than the largest sample magnitude of a channel, wasted bits out
+ *   verb ...... the bits of the verbatim subframe: the ceiling every other plan has to beat
+ *   Plan ...... all that is needed to write one subframe, and its bits (estimated, or counted);
+ *               of the candidates for a subframe, the one with the fewest bits is kept.
+ *               FramePlan: a stereo frame's two plans (for the search over block sizes)
+ *   Stat ...... what the first look over a channel found (collect)
+ *   folded .... a residual r as Rice codes it, unsigned: 2r for r >= 0, -2r - 1 below (FOLD)
+ *   partition sums  e->sums: the folded residuals added up per partition, first for the finest
+ *               partition order a plan allows (pf), then for each coarser order, pairs added;
+ *               choose_part picks the order (pord) and rice_param each partition's parameter
+ *               from them alone, without looking at the residual again
+ *   kmax ...... the largest Rice parameter used: 14 (4-bit parameters) for sources of 16 bits
+ *               or fewer, else 30
+ *   fixed point  predictor coefficients carry CF (52) fraction bits until quantise rounds them
+ *               to `prec` bits with `shift` fraction bits, as written (9.2.6); reflection
+ *               coefficients 62 fraction bits (levinson); taper weights 15 (1.0 is 32768);
+ *               autocorrelations are of samples scaled by 2^(15 - sh) (autocorr), and levinson
+ *               scales them up again by 2^sr
+ *   n16, wide . which arithmetic a predictor's residual is worked out in (lpc_arith)
+ *   serial, ready, held  which plan the partition sums and the stored residual belong to (see
+ *               res_pass); c16, C16_HALVES, C16_WHOLE: the channel copy of the top levels and
+ *               its key (see res_pass)
+ *   tapers, gate  see refine; vbs: see vb_search
+ *
+ * Figures in the comments (percentages, "on a library of 72 tracks", "on a Cortex-M3") are the
+ * developer's own measurements, made while the code was written, and kept as the reason for a
+ * choice. They are not guarantees, and other music or machines will give other numbers. */
 #include "flaco.h"
 #include <string.h>
 
@@ -997,7 +1050,11 @@ static uint64_t part_sum(const Flaco *e, const Plan *subplan, int p, uint32_t i)
 {
     return e->sums[((uint32_t)2 << subplan->pf) - ((uint32_t)2 << p) + i];
 }
-/* partition order with the fewest estimated bits, from the sums of the finest partitions */
+/* partition order with the fewest estimated bits, from the sums of the finest partitions. Each
+ * coarser order's sums are pairs of the finer one's (res_pass adds them up once), so trying
+ * every order costs 2^(pf+1) - 1 calls of rice_est and no look at the residual. Ties keep the
+ * finer order (the loop goes from fine to coarse and takes only a strictly smaller count). +6:
+ * the residual's coding method and partition order fields. */
 static uint64_t choose_part(const Flaco *e, uint32_t n, Plan *subplan)
 {
     uint64_t best = INF;
@@ -1251,10 +1308,36 @@ static int rice_param(const Flaco *e, const Plan *subplan, uint32_t n, uint32_t 
  * (e->held says whose it is), and if its plan wins after all, a PASS_SUM for it only has to add
  * that up again. Half the blocks of a level with linear prediction look at a fixed predictor
  * after the linear one and then keep the linear one; its residual used to be computed twice. */
+/* In short:
+ *   In ......... a plan (predictor, wasted bits, its finest partition order pf and, to write or
+ *                count, the chosen order pord); the block's samples through s; n samples.
+ *   Out ........ PASS_SUM, PASS_PEEK: e->sums for every partition order, subplan->serial,
+ *                e->ready, e->held. PASS_WRITE: the coded residual. PASS_COUNT: *count, the bits
+ *                PASS_WRITE would write. Returns nonzero if a residual does not fit in 32 bits
+ *                (possible only for wide 2 plans): the plan cannot be used.
+ *   State ...... e->serial counts the summing passes, and a plan keeps the number of its own in
+ *                subplan->serial. e->ready: the plan whose sums are in e->sums and whose
+ *                residual, when a whole block of it fits in e->res, is the one there (0: none).
+ *                e->held: the plan whose whole-block residual is in e->res, whatever the sums.
+ *   Invariants . PASS_WRITE and PASS_COUNT need the plan's own sums in e->sums: callers compare
+ *                e->ready with subplan->serial and run PASS_SUM first if they differ.
+ *                PASS_PEEK must store nothing: the residual in e->res is that of the plan the
+ *                caller still holds (e->held), which may yet be written. After it e->ready is 0
+ *                (the sums are the peeked plan's, the residual is not).
+ *                A residual is reused only where e->res_n >= n (not with FLACO_NO_RESIDUAL).
+ *   Fallback ... without room for a block (FLACO_NO_RESIDUAL, or blocks shorter than CHUNK)
+ *                every pass works the residual out again, a chunk at a time, into e->res[0..].
+ *   Cost ....... one pass over n samples, `order` taps a sample, CHUNK samples at a time in
+ *                e->work behind HIST samples of history; then 2^pf additions for the coarser
+ *                orders' sums. Separate full-block passes per step would cost more: keep it
+ *                one fused pass. */
 /* what the channel copy holds is part of its key: the kind as it is for 16-bit samples, and
  * well clear of every kind (K_SIDE is 9) for the two wider forms. (They were kind + 8 and + 16
  * at first: a right channel in halves then passed for a 16-bit side channel, and the residual
  * of quiet 24-bit music came out wrong at levels 8 to 10. Found on the second PC run.) */
+/* The copy's whole key: (e->frames, kind or kind + C16_HALVES or kind + C16_WHOLE, the source's
+ * address, n). Kinds are below 0x100, so the three forms never share a key; keep it so. Any part
+ * that differs makes the copy again; flaco_init and flaco_at clear it (c16_frame 0xFFFFFFFF). */
 enum { C16_HALVES = 0x100, C16_WHOLE = 0x200 };
 static int res_pass(Flaco *e, const Src *s, uint32_t n, Plan *subplan, int pass, uint64_t *count)
 {
@@ -1821,7 +1904,6 @@ static uint64_t lpc_est_z(int64_t E, int sr, int sh, uint64_t w2, uint32_t cnt)
     return ((uint64_t)isqrt64(q) * cnt) >> 8;
 }
 
-/* quantise one order's predictor, run it, and keep the plan if it is the smallest so far */
 /* How wide the sums of this predictor get, which says how its residual may be worked out.
  * 32-bit arithmetic is exact if the taps' magnitudes times the largest sample stay below 2^30.
  * For sources of 16 bits or fewer that is asked for any samples the subframe's bit depth allows,
@@ -1856,6 +1938,7 @@ static int lpc_arith(const Flaco *e, Plan *p, uint32_t M)
     return 1;
 }
 
+/* quantise one order's predictor, run it, and keep the plan if it is the smallest so far */
 static void try_lpc(Flaco *e, const Src *s, uint32_t n, const int64_t *refl, int order, int frac,
                     int cap, uint32_t M, const Plan *base, Plan *best)
 {
@@ -1914,8 +1997,13 @@ static int lpc_maxo(const Flaco *e, uint32_t n)
     return (uint32_t)e->max_order > n / 4 ? (int)(n / 4) : e->max_order;
 }
 
-/* r: autocorrelation of the channel as it is (wasted bits still in), scaled by sh; w, bsub: the
- * channel's wasted bits and its bits per sample without them */
+/* What linear prediction promises for a channel, before any predictor is run: the reflection
+ * coefficients (levinson), and for each order m the estimated bits (l->est[m]: the residual's,
+ * from the prediction error, plus the coefficients' at the precision worked out below) and the
+ * fraction bits worth writing (l->frac[m]). l->best: the smallest, with the subframe header.
+ * r: autocorrelation of the channel as it is (wasted bits still in), scaled by sh; w, bsub: the
+ * channel's wasted bits and its bits per sample without them. Arithmetic: integers only; the
+ * gain is measured in half bits from err[0] / err[m] (2^12 times it). */
 static void lpc_solve(const Flaco *e, const int64_t *r, int maxo, int sh, uint64_t w2, uint32_t n,
                       int w, int bsub, Lpc *l)
 {
@@ -1967,6 +2055,9 @@ static void lpc_solve(const Flaco *e, const int64_t *r, int maxo, int sh, uint64
     }
 }
 
+/* Runs the predictors that promise most: search + 1 of them, best estimate first (ties: the
+ * lower order). Each is quantised and its residual summed (try_lpc); *best keeps the smallest
+ * plan. Takes the orders it tries out of l->est (set to INF). */
 static void plan_lpc(Flaco *e, const Src *s, uint32_t n, uint32_t M, const Plan *base, Lpc *l,
                      Plan *best, int search)
 {
@@ -2024,6 +2115,11 @@ static uint64_t quick_est(const Flaco *e, int kind, uint32_t n, const Stat *st)
     return b < verb ? b : verb;
 }
 
+/* The plan for one subframe: constant if the channel is; else the cheapest of the linear
+ * predictors plan_lpc runs (lpc: their promise, if the caller worked it out already, as frame
+ * does for a stereo pair), the best fixed predictor (summed only if its estimate comes within
+ * 1/32 of the best so far), and verbatim. Where the winner is within n/2 + 256 bits of
+ * verbatim, estimates are too rough: its bits are counted exactly (PASS_COUNT). */
 static void plan(Flaco *e, const Src *s, int kind, uint32_t n, const Stat *st, Lpc *lpc,
                  Plan *subplan, int slot)
 {
@@ -2548,9 +2644,8 @@ static Src src_at(const Src *s, uint32_t off)
 
 static int vb_search(Flaco *e, const Src *s, uint32_t n, int depth, int *cnt, uint64_t *bits)
 {
-    FramePlan *const whole = e->vb, *const leaf =
-                                        /* (a whole block's plan for each depth, then the leaves) */
-                                    whole + VB_DEPTH;
+    /* (a whole block's plan for each depth, then the leaves) */
+    FramePlan *const whole = e->vb, *const leaf = whole + VB_DEPTH;
     const int at = *cnt;
     FramePlan *const w = depth < VB_DEPTH ? &whole[depth] : &leaf[at];
     int r;
@@ -2663,6 +2758,17 @@ typedef struct {
     size_t sums, lpc, vb, win, res, c16, pcm;
 } Setup;
 
+/* The level's settings and the sizes of the parts of the caller's memory. flaco_init lays the
+ * parts out in this order, each a multiple of 8 bytes from an 8-byte aligned start:
+ *   sums  2 << max_partition_order uint64_t: partition sums, every order (res_pass)
+ *   lpc   LpcMem, without its halves' rows (ra, rb) where no level uses them; 0 without
+ *         linear prediction
+ *   vb    VB_DEPTH + (block / smallest cut) FramePlans: the search over block sizes
+ *   win   block / 4 taper weights (autocorr)
+ *   res   a whole block's residual, or CHUNK samples' (FLACO_NO_RESIDUAL, or short blocks)
+ *   c16   the channel copy of the top levels (see res_pass), 2 or 4 bytes a sample
+ *   pcm   the block buffer (flaco_encode*); none with FLACO_NO_BUFFER
+ * flaco_mem is their sum; it is known from the configuration alone, before the first sample. */
 static int setup(const FlacoConfig *c, Setup *u)
 {
     if (!c || c->channels < 1 || c->channels > FLACO_MAX_CHANNELS || c->bits < 4 || c->bits > 32 ||
@@ -2700,8 +2806,9 @@ static int setup(const FlacoConfig *c, Setup *u)
     }
 #endif
     u->sums = (2 * sizeof(uint64_t)) << u->max_partition_order;
-    u->lpc = u->max_order ? ((u->tapers ? sizeof(LpcMem) : offsetof(LpcMem, ra)) + 7) & ~(size_t)7
-                          : 0; /* the halves' rows only where used */
+    /* (the halves' rows only where used) */
+    u->lpc =
+        u->max_order ? ((u->tapers ? sizeof(LpcMem) : offsetof(LpcMem, ra)) + 7) & ~(size_t)7 : 0;
     u->win = u->max_order ? ((size_t)u->block / 4 * sizeof(uint16_t) + 7) & ~(size_t)7 : 0;
     u->res =
         sizeof(int32_t) * (c->flags & FLACO_NO_RESIDUAL || u->block < CHUNK ? CHUNK : u->block);
@@ -3054,10 +3161,8 @@ int flaco_finish(Flaco *e)
 
 void flaco_at(Flaco *e, uint64_t index)
 {
-    e->frames =
-        index > 0x7FFFFFFF
-            ? 0x7FFFFFFF
-            : (uint32_t)index; /* (past the last frame number there is: an error, as in order) */
+    /* (past the last frame number there is: an error, as in order) */
+    e->frames = index > 0x7FFFFFFF ? 0x7FFFFFFF : (uint32_t)index;
     e->samples = index * e->block;
     e->ended = 0;
     e->have = 0;
