@@ -47,7 +47,7 @@ typedef struct {
  */
 /* clang-format off */
 static const struct {
-    uint8_t order, pmax, stereo, search, prec, tapers, gate, split;
+    uint8_t order, max_partition_order, stereo, search, prec, tapers, gate, split;
     uint16_t block;
 } levels[11] = {
     /* order pmax  stereo  search  prec  tapers  gate      split   block     level */
@@ -993,19 +993,20 @@ static int finest(const Flaco *e, uint32_t n, int order)
     return p;
 }
 /* e->sums holds the finest partitions' sums first, then each coarser order's (pairs added) */
-static uint64_t part_sum(const Flaco *e, const Plan *pl, int p, uint32_t i)
+static uint64_t part_sum(const Flaco *e, const Plan *subplan, int p, uint32_t i)
 {
-    return e->sums[((uint32_t)2 << pl->pf) - ((uint32_t)2 << p) + i];
+    return e->sums[((uint32_t)2 << subplan->pf) - ((uint32_t)2 << p) + i];
 }
 /* partition order with the fewest estimated bits, from the sums of the finest partitions */
-static uint64_t choose_part(const Flaco *e, uint32_t n, Plan *pl)
+static uint64_t choose_part(const Flaco *e, uint32_t n, Plan *subplan)
 {
     uint64_t best = INF;
-    for (int p = pl->pf; p >= 0; p--) {
+    for (int p = subplan->pf; p >= 0; p--) {
         uint64_t bits = 0;
         int maxk = 0, k;
         for (uint32_t i = 0; i < (uint32_t)1 << p; i++) {
-            bits += rice_est(part_sum(e, pl, p, i), (n >> p) - (i ? 0 : pl->order), e->kmax, &k);
+            bits += rice_est(part_sum(e, subplan, p, i), (n >> p) - (i ? 0 : subplan->order),
+                             e->kmax, &k);
             if (k > maxk) {
                 maxk = k;
             }
@@ -1013,8 +1014,8 @@ static uint64_t choose_part(const Flaco *e, uint32_t n, Plan *pl)
         bits += (uint64_t)(maxk > 14 ? 5 : 4) << p;
         if (bits < best) {
             best = bits;
-            pl->pord = (uint8_t)p;
-            pl->m5 = maxk > 14;
+            subplan->pord = (uint8_t)p;
+            subplan->m5 = maxk > 14;
         }
     }
     return best + 6;
@@ -1233,10 +1234,11 @@ static void res_lpc64(const int32_t *restrict x, int32_t *restrict o, uint32_t f
     LPC_CASES(LPC64)
 }
 
-static int rice_param(const Flaco *e, const Plan *pl, uint32_t n, uint32_t i)
+static int rice_param(const Flaco *e, const Plan *subplan, uint32_t n, uint32_t i)
 {
     int k;
-    rice_est(part_sum(e, pl, pl->pord, i), (n >> pl->pord) - (i ? 0 : pl->order), e->kmax, &k);
+    rice_est(part_sum(e, subplan, subplan->pord, i),
+             (n >> subplan->pord) - (i ? 0 : subplan->order), e->kmax, &k);
     return k;
 }
 
@@ -1254,18 +1256,19 @@ static int rice_param(const Flaco *e, const Plan *pl, uint32_t n, uint32_t i)
  * at first: a right channel in halves then passed for a 16-bit side channel, and the residual
  * of quiet 24-bit music came out wrong at levels 8 to 10. Found on the second PC run.) */
 enum { C16_HALVES = 0x100, C16_WHOLE = 0x200 };
-static int res_pass(Flaco *e, const Src *s, uint32_t n, Plan *pl, int pass, uint64_t *count)
+static int res_pass(Flaco *e, const Src *s, uint32_t n, Plan *subplan, int pass, uint64_t *count)
 {
-    const int order = pl->order, full = e->res_n >= n;
+    const int order = subplan->order, full = e->res_n >= n;
     const int sum = pass == PASS_SUM || pass == PASS_PEEK, peek = pass == PASS_PEEK;
     int stored = full && !peek &&
-                 (pass == PASS_SUM ? pl->serial && e->held == pl->serial : e->ready == pl->serial);
-    const uint32_t per = n >> (sum ? pl->pf : pl->pord);
+                 (pass == PASS_SUM ? subplan->serial && e->held == subplan->serial
+                                   : e->ready == subplan->serial);
+    const uint32_t per = n >> (sum ? subplan->pf : subplan->pord);
     int32_t *x = e->work + HIST;
     uint32_t left = per - (uint32_t)order, pi = 0;
     uint64_t acc = 0, bits = 0;
     int k = 0, bad = 0;
-    const int pbits = pl->m5 ? 5 : 4;
+    const int pbits = subplan->m5 ? 5 : 4;
 #if FLACO_NARROW
     int16_t *const x16 = e->work16[0] + HIST;
 #endif
@@ -1273,7 +1276,7 @@ static int res_pass(Flaco *e, const Src *s, uint32_t n, Plan *pl, int pass, uint
     int16_t *const xlo = e->work16[1] + HIST;
 #endif
     if (!sum) {
-        k = rice_param(e, pl, n, 0);
+        k = rice_param(e, subplan, n, 0);
         if (pass == PASS_WRITE) {
             put(e, (uint32_t)k, pbits);
         } else {
@@ -1281,67 +1284,67 @@ static int res_pass(Flaco *e, const Src *s, uint32_t n, Plan *pl, int pass, uint
         }
     }
 #if FLACO_NARROW
-    if (!stored && pl->n16 == 1 && e->c16 && full) {
+    if (!stored && subplan->n16 == 1 && e->c16 && full) {
         /* the levels that try many predictors on a channel: its samples are brought together
          * once, in 16 bits, and each predictor runs over the whole block from there */
         const void *const src = s->p16 ? (const void *)s->p16 : (const void *)s->p32;
-        if (e->c16_frame != e->frames || e->c16_kind != pl->kind || e->c16_src != src ||
+        if (e->c16_frame != e->frames || e->c16_kind != subplan->kind || e->c16_src != src ||
             e->c16_n != n) {
-            fetch16(s, pl->kind, 0, n, pl->wasted, e->c16);
+            fetch16(s, subplan->kind, 0, n, subplan->wasted, e->c16);
             e->c16_frame = e->frames;
-            e->c16_kind = pl->kind;
+            e->c16_kind = subplan->kind;
             e->c16_src = src;
             e->c16_n = n;
         }
         if (n > (uint32_t)order) {
-            res_lpc16(e->c16, e->res, (uint32_t)order, n, pl->q, order, pl->shift);
+            res_lpc16(e->c16, e->res, (uint32_t)order, n, subplan->q, order, subplan->shift);
         }
         stored = 1;
     }
 #endif
 #if FLACO_NARROW && FLACO_SPLIT
-    if (!stored && pl->n16 == 2 && e->c16 && e->bits > 16 && full) {
+    if (!stored && subplan->n16 == 2 && e->c16 && e->bits > 16 && full) {
         /* the same for wider samples: their two halves, side by side */
         const void *const src = s->p16 ? (const void *)s->p16 : (const void *)s->p32;
         int16_t *const hi = e->c16, *const lo = e->c16 + n;
-        if (e->c16_frame != e->frames || e->c16_kind != pl->kind + C16_HALVES ||
+        if (e->c16_frame != e->frames || e->c16_kind != subplan->kind + C16_HALVES ||
             e->c16_src != src || e->c16_n != n) {
             for (uint32_t pos = 0, m; pos < n; pos += m) {
                 m = n - pos < CHUNK ? n - pos : CHUNK;
-                fetch(s, pl->kind, pos, m, pl->wasted, x);
+                fetch(s, subplan->kind, pos, m, subplan->wasted, x);
                 for (uint32_t i = 0; i < m; i++) {
                     hi[pos + i] = (int16_t)(x[i] >> 12);
                     lo[pos + i] = (int16_t)(x[i] & 4095);
                 }
             }
             e->c16_frame = e->frames;
-            e->c16_kind = pl->kind + C16_HALVES;
+            e->c16_kind = subplan->kind + C16_HALVES;
             e->c16_src = src;
             e->c16_n = n;
         }
         if (n > (uint32_t)order) {
-            res_split(hi, lo, e->res, (uint32_t)order, n, pl->q, order, pl->shift);
+            res_split(hi, lo, e->res, (uint32_t)order, n, subplan->q, order, subplan->shift);
         }
         stored = 1;
     }
 #endif
 #if FLACO_NARROW
-    if (!stored && !peek && pl->type == T_LPC && pl->wide == 1 && !pl->n16 && e->c16 &&
-        e->bits > 16 && full) {
+    if (!stored && !peek && subplan->type == T_LPC && subplan->wide == 1 && !subplan->n16 &&
+        e->c16 && e->bits > 16 && full) {
         /* and where the halves are not used (FLACO_SPLIT 0, or sums too large for them): as they
          * are */
         const void *const src = s->p16 ? (const void *)s->p16 : (const void *)s->p32;
         int32_t *const c32 = (int32_t *)(void *)e->c16;
-        if (e->c16_frame != e->frames || e->c16_kind != pl->kind + C16_WHOLE || e->c16_src != src ||
-            e->c16_n != n) {
-            fetch(s, pl->kind, 0, n, pl->wasted, c32);
+        if (e->c16_frame != e->frames || e->c16_kind != subplan->kind + C16_WHOLE ||
+            e->c16_src != src || e->c16_n != n) {
+            fetch(s, subplan->kind, 0, n, subplan->wasted, c32);
             e->c16_frame = e->frames;
-            e->c16_kind = pl->kind + C16_WHOLE;
+            e->c16_kind = subplan->kind + C16_WHOLE;
             e->c16_src = src;
             e->c16_n = n;
         }
         if (n > (uint32_t)order) {
-            res_lpc64(c32, e->res, (uint32_t)order, n, pl->q, order, pl->shift);
+            res_lpc64(c32, e->res, (uint32_t)order, n, subplan->q, order, subplan->shift);
         }
         stored = 1;
     }
@@ -1351,10 +1354,10 @@ static int res_pass(Flaco *e, const Src *s, uint32_t n, Plan *pl, int pass, uint
         const uint32_t from = pos ? 0 : (uint32_t)order;
         int32_t *o = full ? e->res + pos : e->res;
 #if FLACO_NARROW
-        if (!stored && pl->n16 == 1) {
-            fetch16(s, pl->kind, pos, m, pl->wasted, x16);
+        if (!stored && subplan->n16 == 1) {
+            fetch16(s, subplan->kind, pos, m, subplan->wasted, x16);
             if (m > from) {
-                res_lpc16(x16, o, from, m, pl->q, order, pl->shift);
+                res_lpc16(x16, o, from, m, subplan->q, order, subplan->shift);
             }
             if (pos + m < n) {
                 memcpy(e->work16[0], x16 + m - HIST, HIST * sizeof *x16);
@@ -1362,34 +1365,34 @@ static int res_pass(Flaco *e, const Src *s, uint32_t n, Plan *pl, int pass, uint
         } else
 #endif
             if (!stored) {
-            fetch(s, pl->kind, pos, m, pl->wasted, x);
+            fetch(s, subplan->kind, pos, m, subplan->wasted, x);
             if (m > from && !peek) {
-                if (pl->type == T_FIXED) {
-                    if (!pl->wide) {
+                if (subplan->type == T_FIXED) {
+                    if (!subplan->wide) {
                         res_fixed(x, o, from, m, order);
                     } else {
                         bad |= res_wide(x, o, from, m, fixed_c[order], order, 0);
                     }
-                } else if (pl->wide == 2) {
-                    bad |= res_wide(x, o, from, m, pl->q, order, pl->shift);
+                } else if (subplan->wide == 2) {
+                    bad |= res_wide(x, o, from, m, subplan->q, order, subplan->shift);
                 }
 #if FLACO_NARROW && FLACO_SPLIT
-                else if (pl->n16 == 2) {
+                else if (subplan->n16 == 2) {
                     for (uint32_t i = 0; i < m; i++) {
                         x16[i] = (int16_t)(x[i] >> 12);
                         xlo[i] = (int16_t)(x[i] & 4095);
                     }
-                    res_split(x16, xlo, o, from, m, pl->q, order, pl->shift);
+                    res_split(x16, xlo, o, from, m, subplan->q, order, subplan->shift);
                     if (pos + m < n) {
                         memcpy(e->work16[0], x16 + m - HIST, HIST * sizeof *x16);
                         memcpy(e->work16[1], xlo + m - HIST, HIST * sizeof *xlo);
                     }
                 }
 #endif
-                else if (pl->wide) {
-                    res_lpc64(x, o, from, m, pl->q, order, pl->shift);
+                else if (subplan->wide) {
+                    res_lpc64(x, o, from, m, subplan->q, order, subplan->shift);
                 } else {
-                    res_lpc32(x, o, from, m, pl->q, order, pl->shift);
+                    res_lpc32(x, o, from, m, subplan->q, order, subplan->shift);
                 }
             }
             if (pos + m < n && !peek) {
@@ -1419,8 +1422,8 @@ static int res_pass(Flaco *e, const Src *s, uint32_t n, Plan *pl, int pass, uint
                 if (sum) {
                     e->sums[pi++] = acc;
                     acc = 0;
-                } else if (++pi < (uint32_t)1 << pl->pord) {
-                    k = rice_param(e, pl, n, pi);
+                } else if (++pi < (uint32_t)1 << subplan->pord) {
+                    k = rice_param(e, subplan, n, pi);
                     if (pass == PASS_WRITE) {
                         put(e, (uint32_t)k, pbits);
                     } else {
@@ -1436,18 +1439,18 @@ static int res_pass(Flaco *e, const Src *s, uint32_t n, Plan *pl, int pass, uint
     }
     if (sum) {
         uint64_t *lv = e->sums;
-        for (int q = pl->pf; q > 0; q--) { /* the coarser orders' sums */
+        for (int q = subplan->pf; q > 0; q--) { /* the coarser orders' sums */
             uint64_t *up = lv + ((size_t)1 << q);
             for (uint32_t i = 0; i < (uint32_t)1 << (q - 1); i++) {
                 up[i] = lv[2 * i] + lv[2 * i + 1];
             }
             lv = up;
         }
-        pl->serial = ++e->serial;
+        subplan->serial = ++e->serial;
         if (peek) {
             e->ready = 0; /* the sums are this plan's now, the residual in memory is not */
         } else {
-            e->ready = bad ? 0 : pl->serial;
+            e->ready = bad ? 0 : subplan->serial;
             if (full) {
                 e->held = e->ready;
             }
@@ -1682,10 +1685,12 @@ static int autocorr(Flaco *e, const Src *s, int kind, uint32_t n, uint32_t from,
 /* each half of the block under its own taper (the levels with more tapers; see refine) */
 static int halves(Flaco *e, const Src *s, int kind, uint32_t n, int mb, int maxo, int slot)
 {
-    LpcMem *const lm = e->lpc;
-    lm->sh[slot] = autocorr(e, s, kind, n, 0, n / 2, mb, maxo, lm->ra[slot], &lm->w2a);
-    autocorr(e, s, kind, n, n / 2, n - n / 2, mb, maxo, lm->rb[slot], &lm->w2b);
-    return lm->sh[slot];
+    LpcMem *const lpc_workspace = e->lpc;
+    lpc_workspace->sh[slot] =
+        autocorr(e, s, kind, n, 0, n / 2, mb, maxo, lpc_workspace->ra[slot], &lpc_workspace->w2a);
+    autocorr(e, s, kind, n, n / 2, n - n / 2, mb, maxo, lpc_workspace->rb[slot],
+             &lpc_workspace->w2b);
+    return lpc_workspace->sh[slot];
 }
 
 /* Levinson-Durbin recursion in fixed point. r: autocorrelation, r[0] > 0. refl[1..]: reflection
@@ -1914,12 +1919,12 @@ static int lpc_maxo(const Flaco *e, uint32_t n)
 static void lpc_solve(const Flaco *e, const int64_t *r, int maxo, int sh, uint64_t w2, uint32_t n,
                       int w, int bsub, Lpc *l)
 {
-    LpcMem *const lm = e->lpc;
-    int64_t *const err = lm->err;
+    LpcMem *const lpc_workspace = e->lpc;
+    int64_t *const err = lpc_workspace->err;
     int sr = 0;
     const int lgn = bitlen32(n) - 1;
     l->prec = e->prec;
-    l->maxo = r[0] > 0 ? levinson(lm, r, maxo, l->refl, err, &sr) : 0;
+    l->maxo = r[0] > 0 ? levinson(lpc_workspace, r, maxo, l->refl, err, &sr) : 0;
     l->best = INF;
     for (int m = 1; m <= l->maxo; m++) {
         int k, g2, f;
@@ -2019,8 +2024,8 @@ static uint64_t quick_est(const Flaco *e, int kind, uint32_t n, const Stat *st)
     return b < verb ? b : verb;
 }
 
-static void plan(Flaco *e, const Src *s, int kind, uint32_t n, const Stat *st, Lpc *lpc, Plan *pl,
-                 int slot)
+static void plan(Flaco *e, const Src *s, int kind, uint32_t n, const Stat *st, Lpc *lpc,
+                 Plan *subplan, int slot)
 {
     int bsub = e->bits + (kind == K_SIDE), w, kf;
     uint64_t verb, ef;
@@ -2033,7 +2038,7 @@ static void plan(Flaco *e, const Src *s, int kind, uint32_t n, const Stat *st, L
         base.type = T_CONST;
         base.value = st->first;
         base.bits = 8u + (uint32_t)bsub;
-        *pl = base;
+        *subplan = base;
         return;
     }
     w = ctz32(st->orv);
@@ -2042,56 +2047,60 @@ static void plan(Flaco *e, const Src *s, int kind, uint32_t n, const Stat *st, L
     base.bsub = (uint8_t)bsub;
     verb = 8u + (uint32_t)w + (uint64_t)n * (uint32_t)bsub;
     M = (st->mag >> w) + 1;
-    *pl = base;
-    pl->bits = INF;
+    *subplan = base;
+    subplan->bits = INF;
     ef = fixed_est(e, st, n, w, bsub, &kf);
     if (ORD && e->max_order && n >= 128) {
         if (!lpc) {
-            LpcMem *const lm = e->lpc;
+            LpcMem *const lpc_workspace = e->lpc;
             uint64_t w2;
             const int maxo = lpc_maxo(e, n), mb = bitlen32(st->mag + 1);
             int sh;
             if (e->tapers && n >= 1024) {
                 sh = halves(e, s, kind, n, mb, maxo, slot);
                 for (int k = 0; k <= maxo; k++) {
-                    lm->r[0][k] = lm->ra[slot][k] + lm->rb[slot][k];
+                    lpc_workspace->r[0][k] =
+                        lpc_workspace->ra[slot][k] + lpc_workspace->rb[slot][k];
                 }
-                w2 = lm->w2a + lm->w2b;
+                w2 = lpc_workspace->w2a + lpc_workspace->w2b;
             } else {
-                sh = autocorr(e, s, kind, n, 0, n, mb, maxo, lm->r[0], &w2);
+                sh = autocorr(e, s, kind, n, 0, n, mb, maxo, lpc_workspace->r[0], &w2);
             }
-            lpc_solve(e, lm->r[0], maxo, sh, w2, n, w, bsub, lpc = &lm->lp[slot]);
+            lpc_solve(e, lpc_workspace->r[0], maxo, sh, w2, n, w, bsub,
+                      lpc = &lpc_workspace->lp[slot]);
         }
-        plan_lpc(e, s, n, M, &base, lpc, pl, e->search);
+        plan_lpc(e, s, n, M, &base, lpc, subplan, e->search);
     }
-    if (kf >= 0 && ef - (ef >> 5) <= pl->bits) {
+    if (kf >= 0 && ef - (ef >> 5) <= subplan->bits) {
         Plan p = base;
         p.type = T_FIXED;
         p.order = (uint8_t)kf;
         p.wide = e->bits > 26 ? 2 : 0;
         p.pf = (uint8_t)finest(e, n, kf);
         if (!res_pass(e, s, n, &p,
-                      !p.wide && pl->serial && e->held == pl->serial ? PASS_PEEK : PASS_SUM, 0)) {
+                      !p.wide && subplan->serial && e->held == subplan->serial ? PASS_PEEK
+                                                                               : PASS_SUM,
+                      0)) {
             p.head = 8u + (uint32_t)w + (uint32_t)(kf * bsub);
             p.bits = p.head + choose_part(e, n, &p);
-            if (p.bits < pl->bits) {
-                *pl = p;
+            if (p.bits < subplan->bits) {
+                *subplan = p;
             }
         }
     }
-    if (pl->bits < verb &&
-        pl->bits + (n >> 1) + 256 >= verb) { /* too close to call from an estimate: count */
+    if (subplan->bits < verb &&
+        subplan->bits + (n >> 1) + 256 >= verb) { /* too close to call from an estimate: count */
         uint64_t exact;
-        if (e->ready != pl->serial) {
-            res_pass(e, s, n, pl, PASS_SUM, 0);
+        if (e->ready != subplan->serial) {
+            res_pass(e, s, n, subplan, PASS_SUM, 0);
         }
-        res_pass(e, s, n, pl, PASS_COUNT, &exact);
-        pl->bits = pl->head + 6 + exact;
+        res_pass(e, s, n, subplan, PASS_COUNT, &exact);
+        subplan->bits = subplan->head + 6 + exact;
     }
-    if (pl->bits >= verb) {
-        *pl = base;
-        pl->type = T_VERB;
-        pl->bits = verb;
+    if (subplan->bits >= verb) {
+        *subplan = base;
+        subplan->type = T_VERB;
+        subplan->bits = verb;
     }
 }
 
@@ -2109,57 +2118,63 @@ static void plan(Flaco *e, const Src *s, int kind, uint32_t n, const Stat *st, L
  * Levels 9 and 10 try everywhere.
  * (What did not work as a guide: costing each candidate over both halves from the correlations,
  * which is a quadratic form and cheap. Its ranking of the candidates was no better than chance.) */
-static void refine(Flaco *e, const Src *s, int kind, uint32_t n, const Stat *st, Plan *pl, int slot)
+static void refine(Flaco *e, const Src *s, int kind, uint32_t n, const Stat *st, Plan *subplan,
+                   int slot)
 {
-    LpcMem *const lm = e->lpc;
+    LpcMem *const lpc_workspace = e->lpc;
     if (!ORD || !e->tapers || !e->max_order || n < 1024 ||
-        (pl->type != T_LPC && pl->type != T_FIXED)) {
+        (subplan->type != T_LPC && subplan->type != T_FIXED)) {
         return;
     }
-    Plan base, best = *pl;
-    const uint32_t M = (st->mag >> pl->wasted) + 1;
-    const uint64_t verb = 8u + pl->wasted + (uint64_t)n * pl->bsub;
+    Plan base, best = *subplan;
+    const uint32_t M = (st->mag >> subplan->wasted) + 1;
+    const uint64_t verb = 8u + subplan->wasted + (uint64_t)n * subplan->bsub;
     const int maxo = lpc_maxo(e, n);
     memset(&base, 0, sizeof base);
     base.kind = (int8_t)kind;
-    base.wasted = pl->wasted;
-    base.bsub = pl->bsub;
-    const uint64_t whole = lm->lp[slot].best;
-    lpc_solve(e, lm->ra[slot], maxo, lm->sh[slot], lm->w2a, n, pl->wasted, pl->bsub, &lm->lpx);
-    lpc_solve(e, lm->rb[slot], maxo, lm->sh[slot], lm->w2b, n, pl->wasted, pl->bsub, &lm->lpy);
-    if (whole == INF || lm->lpx.best == INF || lm->lpy.best == INF) {
+    base.wasted = subplan->wasted;
+    base.bsub = subplan->bsub;
+    const uint64_t whole = lpc_workspace->lp[slot].best;
+    lpc_solve(e, lpc_workspace->ra[slot], maxo, lpc_workspace->sh[slot], lpc_workspace->w2a, n,
+              subplan->wasted, subplan->bsub, &lpc_workspace->lpx);
+    lpc_solve(e, lpc_workspace->rb[slot], maxo, lpc_workspace->sh[slot], lpc_workspace->w2b, n,
+              subplan->wasted, subplan->bsub, &lpc_workspace->lpy);
+    if (whole == INF || lpc_workspace->lpx.best == INF || lpc_workspace->lpy.best == INF) {
         return;
     }
     if (VBS(e)) { /* (what vb_search goes by) */
-        e->gx += lm->lpx.best + lm->lpy.best;
+        e->gx += lpc_workspace->lpx.best + lpc_workspace->lpy.best;
         e->gw += 2 * whole;
     }
-    if (e->gate && lm->lpx.best + lm->lpy.best + (whole >> e->gate) >= 2 * whole) {
+    if (e->gate &&
+        lpc_workspace->lpx.best + lpc_workspace->lpy.best + (whole >> e->gate) >= 2 * whole) {
         return;
     }
-    plan_lpc(e, s, n, M, &base, &lm->lpx, &best, 0);
-    plan_lpc(e, s, n, M, &base, &lm->lpy, &best, 0);
+    plan_lpc(e, s, n, M, &base, &lpc_workspace->lpx, &best, 0);
+    plan_lpc(e, s, n, M, &base, &lpc_workspace->lpy, &best, 0);
     if (e->tapers > 1) { /* and each third; then each pair of thirds */
         uint64_t w2[3];
         int sh = 0;
         for (int h = 0; h < 3; h++) {
             const uint32_t from = (uint32_t)((uint64_t)n * (uint32_t)h / 3),
                            to = (uint32_t)((uint64_t)n * (uint32_t)(h + 1) / 3);
-            sh = autocorr(e, s, kind, n, from, to - from, bitlen32(st->mag + 1), maxo, lm->r[1 + h],
-                          &w2[h]);
-            lpc_solve(e, lm->r[1 + h], maxo, sh, w2[h], n, pl->wasted, pl->bsub, &lm->lpx);
-            plan_lpc(e, s, n, M, &base, &lm->lpx, &best, 0);
+            sh = autocorr(e, s, kind, n, from, to - from, bitlen32(st->mag + 1), maxo,
+                          lpc_workspace->r[1 + h], &w2[h]);
+            lpc_solve(e, lpc_workspace->r[1 + h], maxo, sh, w2[h], n, subplan->wasted,
+                      subplan->bsub, &lpc_workspace->lpx);
+            plan_lpc(e, s, n, M, &base, &lpc_workspace->lpx, &best, 0);
         }
         for (int h = 0; h < 3 && e->tapers > 2; h++) {
             const int i = h == 2, j = 2 - (h == 0); /* thirds 0+2, 0+1, 1+2 */
             for (int k = 0; k <= maxo; k++) {
-                lm->r[0][k] = lm->r[1 + i][k] + lm->r[1 + j][k];
+                lpc_workspace->r[0][k] = lpc_workspace->r[1 + i][k] + lpc_workspace->r[1 + j][k];
             }
-            lpc_solve(e, lm->r[0], maxo, sh, w2[i] + w2[j], n, pl->wasted, pl->bsub, &lm->lpx);
-            plan_lpc(e, s, n, M, &base, &lm->lpx, &best, 0);
+            lpc_solve(e, lpc_workspace->r[0], maxo, sh, w2[i] + w2[j], n, subplan->wasted,
+                      subplan->bsub, &lpc_workspace->lpx);
+            plan_lpc(e, s, n, M, &base, &lpc_workspace->lpx, &best, 0);
         }
     }
-    if (best.bits >= pl->bits) {
+    if (best.bits >= subplan->bits) {
         return;
     }
     if (best.bits + (n >> 1) + 256 >=
@@ -2170,55 +2185,56 @@ static void refine(Flaco *e, const Src *s, int kind, uint32_t n, const Stat *st,
         }
         res_pass(e, s, n, &best, PASS_COUNT, &exact);
         best.bits = best.head + 6 + exact;
-        if (best.bits >= pl->bits) {
+        if (best.bits >= subplan->bits) {
             return;
         }
     }
-    *pl = best;
+    *subplan = best;
 }
 
 /* ------------------------------------------------------------------ writing (9.1, 9.2) */
 
-static void write_sub(Flaco *e, const Src *s, uint32_t n, Plan *pl)
+static void write_sub(Flaco *e, const Src *s, uint32_t n, Plan *subplan)
 {
     static const uint8_t code[4] = { 0, 1, 8, 31 };
-    const int w = pl->wasted, bsub = pl->bsub, order = pl->order;
+    const int w = subplan->wasted, bsub = subplan->bsub, order = subplan->order;
     int32_t *x = e->work + HIST;
-    put(e, (uint32_t)(code[pl->type] + (pl->type >= T_FIXED ? order : 0)) << 1 | (w != 0), 8);
+    put(e, (uint32_t)(code[subplan->type] + (subplan->type >= T_FIXED ? order : 0)) << 1 | (w != 0),
+        8);
     if (w) {
         put(e, 1, w);
     }
-    if (pl->type == T_CONST) {
-        put_s(e, pl->value, bsub);
+    if (subplan->type == T_CONST) {
+        put_s(e, subplan->value, bsub);
         return;
     }
-    if (pl->type == T_VERB) {
+    if (subplan->type == T_VERB) {
         for (uint32_t pos = 0, m; pos < n; pos += m) {
             m = n - pos < CHUNK ? n - pos : CHUNK;
-            fetch(s, pl->kind, pos, m, w, x);
+            fetch(s, subplan->kind, pos, m, w, x);
             for (uint32_t i = 0; i < m; i++) {
                 put_s(e, x[i], bsub);
             }
         }
         return;
     }
-    if (e->ready != pl->serial) {
-        res_pass(e, s, n, pl, PASS_SUM, 0);
+    if (e->ready != subplan->serial) {
+        res_pass(e, s, n, subplan, PASS_SUM, 0);
     }
-    fetch(s, pl->kind, 0, (uint32_t)order, w, x);
+    fetch(s, subplan->kind, 0, (uint32_t)order, w, x);
     for (int i = 0; i < order; i++) {
         put_s(e, x[i], bsub);
     }
-    if (pl->type == T_LPC) {
-        put(e, (uint32_t)pl->prec - 1, 4);
-        put(e, pl->shift, 5);
+    if (subplan->type == T_LPC) {
+        put(e, (uint32_t)subplan->prec - 1, 4);
+        put(e, subplan->shift, 5);
         for (int i = 0; i < order; i++) {
-            put_s(e, pl->q[i], pl->prec);
+            put_s(e, subplan->q[i], subplan->prec);
         }
     }
-    put(e, pl->m5, 2);
-    put(e, pl->pord, 4);
-    res_pass(e, s, n, pl, PASS_WRITE, 0);
+    put(e, subplan->m5, 2);
+    put(e, subplan->pord, 4);
+    res_pass(e, s, n, subplan, PASS_WRITE, 0);
 }
 
 static void frame_header(Flaco *e, uint32_t n, int chan)
@@ -2299,7 +2315,7 @@ static void out_byte(Flaco *e, uint32_t b)
  * channels only) the plans are handed back and nothing is written; without, the frame's header
  * and subframes are written. */
 typedef struct {
-    Plan pl[2];
+    Plan subplan[2];
     uint64_t bits;
     uint32_t n;
     uint8_t chan;
@@ -2310,16 +2326,16 @@ static int frame(Flaco *e, const Src *s, uint32_t n, FramePlan *fp_)
     FramePlan *const fp = FLACO_VARBLOCK ? fp_ : 0;
     if (!(e->channels == 2 && e->stereo && e->bits < 32)) { /* each channel by itself */
         Stat st;
-        Plan pl;
+        Plan subplan;
         frame_header(e, n, e->channels - 1);
         for (int c = 0; c < e->channels; c++) {
             collect(e, s, c, n, &st);
             if (e->bits < 32 && (st.mag >> (e->bits - 1))) {
                 return e->err = FLACO_ERR_RANGE;
             }
-            plan(e, s, c, n, &st, 0, &pl, 0);
-            refine(e, s, c, n, &st, &pl, 0);
-            write_sub(e, s, n, &pl);
+            plan(e, s, c, n, &st, 0, &subplan, 0);
+            refine(e, s, c, n, &st, &subplan, 0);
+            write_sub(e, s, n, &subplan);
         }
         return 0;
     }
@@ -2328,7 +2344,7 @@ static int frame(Flaco *e, const Src *s, uint32_t n, FramePlan *fp_)
             { 0, 1 }, { 0, K_SIDE }, { K_SIDE, 1 }, { K_MID, K_SIDE }
         };
         static const uint8_t chan[4] = { 1, 8, 9, 10 };
-        Plan pl;
+        Plan subplan;
         Stat sts[4];
         uint64_t b[4];
         int mode = 0;
@@ -2340,8 +2356,8 @@ static int frame(Flaco *e, const Src *s, uint32_t n, FramePlan *fp_)
             return e->err = FLACO_ERR_RANGE;
         }
         if (e->stereo < 3) {
-            LpcMem *const lm = e->lpc;
-            Lpc *const lp = lm ? lm->lp : 0;
+            LpcMem *const lpc_workspace = e->lpc;
+            Lpc *const lp = lpc_workspace ? lpc_workspace->lp : 0;
             const int lpc_on = ORD && e->stereo == 2 && e->max_order && n >= 128;
             if (lpc_on) {
                 /* linear prediction's promise for all four, from three correlations: mid's follows
@@ -2349,7 +2365,7 @@ static int frame(Flaco *e, const Src *s, uint32_t n, FramePlan *fp_)
              * That is the exact half sum's; the mid channel as coded is rounded down, which
              * adds noise of variance 1/16 that the predictor has to know about (without it,
              * files came out 0.14% larger) */
-                int64_t(*const r)[ORD + 1] = lm->r;
+                int64_t(*const r)[ORD + 1] = lpc_workspace->r;
                 uint64_t w2 = 0;
                 const int maxo = lpc_maxo(e, n),
                           mb = bitlen32((sts[0].mag | sts[1].mag | sts[3].mag) + 1);
@@ -2360,21 +2376,27 @@ static int frame(Flaco *e, const Src *s, uint32_t n, FramePlan *fp_)
                             sh = halves(e, s, kinds[i], n, mb, maxo, i);
                         }
                     }
-                    lm->sh[2] = sh;
+                    lpc_workspace->sh[2] = sh;
                     for (int k = 0; k <= maxo; k++) {
-                        lm->ra[2][k] = (2 * (lm->ra[0][k] + lm->ra[1][k]) - lm->ra[3][k]) >> 2;
-                        lm->rb[2][k] = (2 * (lm->rb[0][k] + lm->rb[1][k]) - lm->rb[3][k]) >> 2;
+                        lpc_workspace->ra[2][k] =
+                            (2 * (lpc_workspace->ra[0][k] + lpc_workspace->ra[1][k]) -
+                             lpc_workspace->ra[3][k]) >>
+                            2;
+                        lpc_workspace->rb[2][k] =
+                            (2 * (lpc_workspace->rb[0][k] + lpc_workspace->rb[1][k]) -
+                             lpc_workspace->rb[3][k]) >>
+                            2;
                     }
                     if (2 * sh < 60) {
-                        lm->ra[2][0] += (int64_t)((lm->w2a >> (2 * sh)) >> 4);
-                        lm->rb[2][0] += (int64_t)((lm->w2b >> (2 * sh)) >> 4);
+                        lpc_workspace->ra[2][0] += (int64_t)((lpc_workspace->w2a >> (2 * sh)) >> 4);
+                        lpc_workspace->rb[2][0] += (int64_t)((lpc_workspace->w2b >> (2 * sh)) >> 4);
                     }
                     for (int i = 0; i < 4; i++) {
                         for (int k = 0; k <= maxo; k++) {
-                            r[i][k] = lm->ra[i][k] + lm->rb[i][k];
+                            r[i][k] = lpc_workspace->ra[i][k] + lpc_workspace->rb[i][k];
                         }
                     }
-                    w2 = lm->w2a + lm->w2b;
+                    w2 = lpc_workspace->w2a + lpc_workspace->w2b;
                 } else {
                     for (int i = 0; i < 4; i++) {
                         if (i != 2) {
@@ -2414,12 +2436,12 @@ static int frame(Flaco *e, const Src *s, uint32_t n, FramePlan *fp_)
             }
             for (int c = 0; c < 2; c++) {
                 int kind = pair[mode][c], i = kind == K_MID ? 2 : kind == K_SIDE ? 3 : kind;
-                plan(e, s, kind, n, &sts[i], lpc_on && sts[i].ne ? &lp[i] : 0, &pl, i);
-                refine(e, s, kind, n, &sts[i], &pl, i);
+                plan(e, s, kind, n, &sts[i], lpc_on && sts[i].ne ? &lp[i] : 0, &subplan, i);
+                refine(e, s, kind, n, &sts[i], &subplan, i);
                 if (fp) {
-                    fp->pl[c] = pl;
+                    fp->subplan[c] = subplan;
                 } else {
-                    write_sub(e, s, n, &pl);
+                    write_sub(e, s, n, &subplan);
                 }
             }
         } else {
@@ -2443,7 +2465,7 @@ static int frame(Flaco *e, const Src *s, uint32_t n, FramePlan *fp_)
                 int kind = pair[mode][c], i = kind == K_MID ? 2 : kind == K_SIDE ? 3 : kind;
                 refine(e, s, kind, n, &sts[i], &pls[i], i);
                 if (fp) {
-                    fp->pl[c] = pls[i];
+                    fp->subplan[c] = pls[i];
                 } else {
                     write_sub(e, s, n, &pls[i]);
                 }
@@ -2452,7 +2474,7 @@ static int frame(Flaco *e, const Src *s, uint32_t n, FramePlan *fp_)
     }
     if (fp) {
         fp->n = n;
-        fp->bits = VB_FRAME + fp->pl[0].bits + fp->pl[1].bits;
+        fp->bits = VB_FRAME + fp->subplan[0].bits + fp->subplan[1].bits;
     }
     return 0;
 }
@@ -2585,8 +2607,8 @@ static int vb_block(Flaco *e, const Src *s, uint32_t n)
         const Src t = src_at(s, off);
         const uint64_t from = e->bytes;
         frame_header(e, fp->n, fp->chan);
-        write_sub(e, &t, fp->n, &fp->pl[0]);
-        write_sub(e, &t, fp->n, &fp->pl[1]);
+        write_sub(e, &t, fp->n, &fp->subplan[0]);
+        write_sub(e, &t, fp->n, &fp->subplan[1]);
         frame_end(e, fp->n, from);
         off += fp->n;
     }
@@ -2637,7 +2659,7 @@ static int encode_block(Flaco *e, const Src *s, uint32_t n)
 /* ------------------------------------------------------------------ the interface */
 
 typedef struct {
-    uint8_t max_order, pmax, stereo, search, prec, tapers, gate, vbs;
+    uint8_t max_order, max_partition_order, stereo, search, prec, tapers, gate, vbs;
     uint32_t block;
     size_t sums, lpc, vb, win, res, c16, pcm;
 } Setup;
@@ -2656,7 +2678,7 @@ static int setup(const FlacoConfig *c, Setup *u)
     if (u->max_order > ORD) {
         u->max_order = ORD;
     }
-    u->pmax = levels[lv].pmax;
+    u->max_partition_order = levels[lv].max_partition_order;
     u->stereo = levels[lv].stereo;
     u->search = levels[lv].search;
     u->prec = levels[lv].prec;
@@ -2678,7 +2700,7 @@ static int setup(const FlacoConfig *c, Setup *u)
             ((VB_DEPTH + u->block / vb_smallest(u->block)) * sizeof(FramePlan) + 7) & ~(size_t)7;
     }
 #endif
-    u->sums = (2 * sizeof(uint64_t)) << u->pmax;
+    u->sums = (2 * sizeof(uint64_t)) << u->max_partition_order;
     u->lpc = u->max_order ? ((u->tapers ? sizeof(LpcMem) : offsetof(LpcMem, ra)) + 7) & ~(size_t)7
                           : 0; /* the halves' rows only where used */
     u->win = u->max_order ? ((size_t)u->block / 4 * sizeof(uint16_t) + 7) & ~(size_t)7 : 0;
@@ -2748,7 +2770,7 @@ int flaco_init(Flaco *e, const FlacoConfig *c, void *mem, size_t mem_bytes, flac
     e->total = c->total;
     e->flags = (uint8_t)c->flags;
     e->max_order = u.max_order;
-    e->pmax = u.pmax;
+    e->pmax = u.max_partition_order;
     e->stereo = u.stereo;
     e->search = u.search;
     e->prec = u.prec;
