@@ -22,46 +22,73 @@
 /* Until 1.0 a minor version may change the interface; from 1.0 on, only a major one does. */
 
 #define FLACO_MAX_CHANNELS 8
-#define FLACO_MAX_CUTS 32                 /* the most frames one block is written as (levels 9 and 10 cut blocks) */
-#ifndef FLACO_LPC_ORDER                  /* highest linear-prediction order compiled in, 0..32. 0 leaves */
-#define FLACO_LPC_ORDER 32               /* linear prediction out: levels 3..8 then code like level 2 */
+/* the most frames one block is written as (levels 9 and 10 cut blocks) */
+#define FLACO_MAX_CUTS 32
+
+/* ---- Build switches. Those that change the size of a Flaco (FLACO_LPC_ORDER, FLACO_CHUNK,
+ * FLACO_BUF, FLACO_NARROW) must be the same in the library and in the program that uses it. */
+
+/* Highest linear-prediction order compiled in, 0..32. 0 leaves linear prediction out: levels
+ * 3..8 then code like level 2. */
+#ifndef FLACO_LPC_ORDER
+#define FLACO_LPC_ORDER 32
 #endif
-#ifndef FLACO_CHUNK                      /* samples worked on at a time; sets the work area in Flaco */
+/* Samples worked on at a time (64..4096); sets the work area in Flaco. */
+#ifndef FLACO_CHUNK
 #define FLACO_CHUNK 256
 #endif
-#ifndef FLACO_BUF                        /* output bytes gathered before the write callback is called */
+/* Output bytes gathered before the write callback is called. */
+#ifndef FLACO_BUF
 #define FLACO_BUF 256
 #endif
-#ifndef FLACO_VARBLOCK                   /* 1: levels 9 and 10 can cut blocks in two (frames of varying size). */
-#define FLACO_VARBLOCK (FLACO_LPC_ORDER > 0)   /* 0: that is left out of the build */
+/* 1: levels 9 and 10 can cut blocks in two (frames of varying size). 0: that is left out of
+ * the build. */
+#ifndef FLACO_VARBLOCK
+#define FLACO_VARBLOCK (FLACO_LPC_ORDER > 0)
 #endif
-#ifndef FLACO_NARROW                     /* 1: linear prediction multiplies 16-bit numbers where it can (the */
-#define FLACO_NARROW (UINTPTR_MAX > 0xFFFFFFFFu && FLACO_LPC_ORDER > 0)   /* samples copied to 16 bits if they fit, */
-#endif                                     /* split in two halves if not: FLACO_SPLIT). Same bytes out; quicker
-                                              where 16-bit multiplies are done many at a time */
-#ifndef FLACO_SPLIT                      /* 1: samples too wide for 16 bits go through linear prediction as two */
-#define FLACO_SPLIT FLACO_NARROW         /* 16-bit halves. 0: 64-bit sums instead, which is the quicker build where */
-#endif                                   /* the compiler has 64-bit products several at a time (AVX2). Same bytes out */
-
-enum { FLACO_OK = 0, FLACO_ERR_ARG = -1, FLACO_ERR_IO = -2, FLACO_ERR_MEM = -3, FLACO_ERR_STATE = -4, FLACO_ERR_RANGE = -5 };
+/* 1: linear prediction multiplies 16-bit numbers where it can (the samples copied to 16 bits if
+ * they fit, split in two halves if not: FLACO_SPLIT). Same bytes out; quicker where 16-bit
+ * multiplies are done many at a time. On by default on 64-bit machines. */
+#ifndef FLACO_NARROW
+#define FLACO_NARROW (UINTPTR_MAX > 0xFFFFFFFFu && FLACO_LPC_ORDER > 0)
+#endif
+/* 1: samples too wide for 16 bits go through linear prediction as two 16-bit halves. 0: 64-bit
+ * sums instead, which is the quicker build where the compiler has 64-bit products several at a
+ * time (AVX2). Same bytes out. */
+#ifndef FLACO_SPLIT
+#define FLACO_SPLIT FLACO_NARROW
+#endif
+/* (FLACO_CRC_SLICES, in flaco.c: 1 or 8 tables for the frame CRCs; 1 for small flash.) */
 
 enum {
-    FLACO_NO_MD5      = 1,   /* leave the MD5 of the audio out of STREAMINFO (all zero: "not known") */
-    FLACO_NO_BUFFER   = 2,   /* no block buffer: the caller hands over whole blocks (flaco_block) */
-    FLACO_NO_RESIDUAL = 4    /* no block-long residual buffer: slower at the levels with linear
-                                  prediction, the bytes written are the same */
+    FLACO_OK = 0,
+    FLACO_ERR_ARG = -1,
+    FLACO_ERR_IO = -2,
+    FLACO_ERR_MEM = -3,
+    FLACO_ERR_STATE = -4,
+    FLACO_ERR_RANGE = -5
 };
 
-typedef int (*flaco_write_fn)(void *user, const uint8_t *data, size_t n);   /* 0, or nonzero on failure */
+enum {
+    FLACO_NO_MD5 = 1,    /* leave the MD5 of the audio out of STREAMINFO (all zero: "not known") */
+    FLACO_NO_BUFFER = 2, /* no block buffer: the caller hands over whole blocks (flaco_block) */
+    /* no block-long residual buffer: slower at the levels with linear prediction, the bytes
+     * written are the same */
+    FLACO_NO_RESIDUAL = 4
+};
+
+/* the output: returns 0, or nonzero on failure */
+typedef int (*flaco_write_fn)(void *user, const uint8_t *data, size_t n);
 
 typedef struct {
-    unsigned channels;         /* 1..8 */
-    unsigned bits;             /* 4..32 bits per sample */
-    uint32_t rate;             /* 1..1048575 Hz */
-    uint64_t total;            /* samples per channel if known beforehand, else 0 */
-    int level;                 /* 0 (fastest) .. 8 as flac's; 9: the smallest inside the streamable subset;
-                                  10: smaller still, outside it (not every player takes such files) */
-    unsigned block;            /* samples per block, 16..65535; 0: the level's own */
+    unsigned channels; /* 1..8 */
+    unsigned bits;     /* 4..32 bits per sample */
+    uint32_t rate;     /* 1..1048575 Hz */
+    uint64_t total;    /* samples per channel if known beforehand, else 0 */
+    /* 0 (fastest) .. 8 as flac's; 9: the smallest inside the streamable subset; 10: smaller
+     * still, outside it (not every player takes such files) */
+    int level;
+    unsigned block; /* samples per block, 16..65535; 0: the level's own */
     unsigned flags;
 } FlacoConfig;
 
@@ -82,7 +109,8 @@ typedef struct Flaco {
     void *user;
     /* optional, set by the caller after flaco_init: called after each frame with the number of
      * its first sample, its byte offset from the first frame, its samples and its bytes */
-    void (*on_frame)(void *user, uint64_t sample, uint64_t offset, uint32_t samples, uint32_t bytes);
+    void (*on_frame)(void *user, uint64_t sample, uint64_t offset, uint32_t samples,
+                     uint32_t bytes);
     /* the caller's memory */
     uint64_t *sums;
     void *lpc;
@@ -90,7 +118,7 @@ typedef struct Flaco {
     int32_t *res;
     void *pcm;
     uint32_t res_n, have, hashed, win_n;
-    uint16_t min_block, max_block, last_block;   /* (level 9) */
+    uint16_t min_block, max_block, last_block; /* (level 9) */
     uint8_t vbs;
     uint64_t gx, gw;
     void *vb;
@@ -124,7 +152,8 @@ uint32_t flaco_block_size(const FlacoConfig *c);
 size_t flaco_max_frame(const FlacoConfig *c);
 
 /* mem: flaco_mem(c) bytes, aligned for uint64_t. */
-int flaco_init(Flaco *e, const FlacoConfig *c, void *mem, size_t mem_bytes, flaco_write_fn write, void *user);
+int flaco_init(Flaco *e, const FlacoConfig *c, void *mem, size_t mem_bytes, flaco_write_fn write,
+               void *user);
 
 /* The 34 bytes of the STREAMINFO metadata block. Before flaco_finish: frame sizes and MD5 are
  * "not known" (zero) and the length is the one given in the configuration. After: all known. */
@@ -133,7 +162,7 @@ void flaco_streaminfo(const Flaco *e, uint8_t out[34]);
 /* Interleaved samples, each right-aligned in `bits` bits. Any number of frames per call.
  * Returns frames taken (all of them) or a negative error. */
 long flaco_encode(Flaco *e, const int32_t *pcm, size_t frames);
-long flaco_encode_s16(Flaco *e, const int16_t *pcm, size_t frames);   /* bits <= 16 only */
+long flaco_encode_s16(Flaco *e, const int16_t *pcm, size_t frames); /* bits <= 16 only */
 /* The same from bytes: each sample little-endian in (bits + 7) / 8 bytes, sign-extended to fill
  * them, as a WAVE file holds 16-, 24- and 32-bit audio. The quickest way in for anything wider
  * than 16 bits (and for 16 bits on a big-endian machine). */
@@ -157,7 +186,8 @@ int flaco_finish(Flaco *e);
  * One more Flaco, started with the same level and block size, keeps the stream's books: it is
  * given every sample to hash, in order (flaco_hash), and every block's frames, in order
  * (flaco_account), and after flaco_finish() its flaco_streaminfo() is the stream's. ---- */
-/* The next block handed over is the stream's block `index` (it begins at sample index * block size). */
+/* The next block handed over is the stream's block `index` (it begins at sample index * block
+ * size). */
 void flaco_at(Flaco *e, uint64_t index);
 /* Codes the samples still held, if any, as a short block (which is the stream's last), and
  * hands the bytes still held to the write function: after it the block is out whole. */
@@ -169,7 +199,8 @@ void flaco_hash_s16(Flaco *e, const int16_t *pcm, size_t frames);
 void flaco_hash_pcm(Flaco *e, const void *bytes, size_t frames);
 /* A block of `block` samples was coded elsewhere as `frames` frames (one, or several at levels
  * 9 and 10) of these samples and bytes each. In stream order. */
-int flaco_account(Flaco *e, uint32_t block, const uint32_t *samples, const uint32_t *bytes, unsigned frames);
+int flaco_account(Flaco *e, uint32_t block, const uint32_t *samples, const uint32_t *bytes,
+                  unsigned frames);
 
 /* FLACO_VERSION of the compiled encoder (to tell it from the header's, in a shared library). */
 const char *flaco_version(void);
