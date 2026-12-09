@@ -12,7 +12,7 @@
 # FLACO_LPC_ORDER, FLACO_CHUNK, FLACO_BUF, FLACO_NARROW) must be the same in the library and in
 # the program that uses it: to change them, compile src/*.c into your program instead.
 cmake_minimum_required(VERSION 3.13)
-project(flaco VERSION 0.1.0 LANGUAGES C)
+project(flaco VERSION 0.1.1 LANGUAGES C)
 
 option(FLACO_BUILD_SHARED "Build shared libraries as well" OFF)
 option(FLACO_BUILD_PROGRAMS "Build the flaco program" ON)
@@ -135,6 +135,13 @@ if(FLACO_BUILD_TESTS)
                 -DSPEC=${spec} -DDIR=${CMAKE_CURRENT_BINARY_DIR}/rt_${name}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/roundtrip.cmake)
     endforeach()
+    # file names, tags and paths outside ASCII (on Windows: the wide-character file functions),
+    # and the vendor string (cmake/unicode.cmake)
+    add_test(NAME unicode_names
+      COMMAND ${CMAKE_COMMAND} -DPY=${Python3_EXECUTABLE} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
+              -DENC=$<TARGET_FILE:flaco_prog> -DVERSION=${PROJECT_VERSION}
+              -DDIR=${CMAKE_CURRENT_BINARY_DIR}/unicode
+              -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/unicode.cmake)
   endif()
 endif()
 

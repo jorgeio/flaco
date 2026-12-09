@@ -1,0 +1,191 @@
+# flaco: ready-to-run programs for a release.
+#
+# When a release is published on GitHub (tag vX.Y.Z), this builds the flaco program for Windows,
+# macOS and Linux, tests every build on its own kind of machine (or under an emulator), checks
+# that all of them write the same bytes, and attaches the archives, the source tarball and
+# SHA256SUMS.txt to the release. Run by hand (Actions > release > Run workflow), or on a pull
+# request that changes this file, it does the same and keeps the files as a workflow artifact.
+name: release
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/release.yml]
+permissions:
+  contents: read
+
+env:
+  # the same test signal everywhere: its encoding at levels 0, 5, 8 and 10 must be byte for byte
+  # the same in every build
+  SIG: "44100 2 16 3 11"
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      v: ${{ steps.v.outputs.v }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          v=$(sed -n 's/^#define FLACO_VERSION "\(.*\)"$/\1/p' src/flaco.h)
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = release ] && [ "${{ github.event.release.tag_name }}" != "v$v" ]; then
+            echo "::error::tag ${{ github.event.release.tag_name }} is not v$v (FLACO_VERSION in src/flaco.h)"; exit 1
+          fi
+
+  # Windows: MinGW-w64 GCC (the compiler the published Windows numbers come from), linked
+  # statically: one .exe, nothing to install. x64 plain and AVX2, 32-bit x86, ARM64 (Clang).
+  windows:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64, runner: windows-2022, sys: UCRT64, pkg: mingw-w64-ucrt-x86_64, cc: gcc, flags: "-O3" }
+          - { name: windows-x64-avx2, runner: windows-2022, sys: UCRT64, pkg: mingw-w64-ucrt-x86_64, cc: gcc, flags: "-O3 -march=x86-64-v3 -DFLACO_SPLIT=0", avx2: true }
+          - { name: windows-x86, runner: windows-2022, sys: MINGW32, pkg: mingw-w64-i686, cc: gcc, flags: "-O3" }
+          - { name: windows-arm64, runner: windows-11-arm, sys: CLANGARM64, pkg: mingw-w64-clang-aarch64, cc: clang, flags: "-O3" }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.sys }}
+          install: ${{ matrix.pkg }}-${{ matrix.cc }} ${{ matrix.pkg }}-cmake ${{ matrix.pkg }}-ninja ${{ matrix.pkg }}-python zip diffutils
+      - name: build
+        run: |
+          mkdir -p dist
+          ${{ matrix.cc }} ${{ matrix.flags }} -std=c99 -Wall -Wextra -Werror -DFLACO_THREADS -static -s -Isrc \
+            -o dist/flaco.exe tools/flaco_cli.c src/flaco.c src/flacod.c src/flaco_mt.c
+          ./dist/flaco.exe --version
+      - name: test (the full ctest suite, then the release binary itself)
+        if: ${{ !matrix.avx2 }}
+        run: |
+          CC=${{ matrix.cc }} cmake -S . -B build -G Ninja -DCMAKE_C_FLAGS="-Werror" && cmake --build build && ctest --test-dir build --output-on-failure
+          w=$(cygpath -m "$PWD")
+          cmake -DPY=python -DSRC="$w" -DENC="$w/dist/flaco.exe" -DVERSION=${{ needs.version.outputs.v }} -DDIR="$w/ut" -P cmake/unicode.cmake
+      - name: same bytes
+        run: sh tools/release/sig.sh dist/flaco.exe ${{ matrix.name }} ${{ matrix.avx2 && 'avx2' || 'run' }}
+      - name: package
+        run: sh tools/release/package.sh ${{ needs.version.outputs.v }} ${{ matrix.name }} zip dist/flaco.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: out/
+
+  # macOS: one universal program (Apple silicon and Intel), macOS 10.13 and later
+  macos:
+    needs: version
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: build
+        run: |
+          mkdir -p dist
+          clang -O3 -std=c99 -Wall -Wextra -Werror -arch arm64 -arch x86_64 -mmacosx-version-min=10.13 -DFLACO_THREADS -Isrc \
+            -o dist/flaco tools/flaco_cli.c src/flaco.c src/flacod.c src/flaco_mt.c -pthread
+          strip -x dist/flaco
+          lipo -info dist/flaco
+          ./dist/flaco --version
+      - name: test
+        run: |
+          cmake -S . -B build -DCMAKE_C_FLAGS=-Werror && cmake --build build --parallel && ctest --test-dir build --output-on-failure
+          cmake -DPY=python3 -DSRC=. -DENC=$(pwd)/dist/flaco -DVERSION=${{ needs.version.outputs.v }} -DDIR=$(pwd)/ut -P cmake/unicode.cmake
+      - name: same bytes (arm64, and x86_64 under Rosetta where the runner has it)
+        run: |
+          sh tools/release/sig.sh dist/flaco macos-arm64 run
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            printf '#!/bin/sh\nexec arch -x86_64 "%s" "$@"\n' "$(pwd)/dist/flaco" > x86 && chmod +x x86
+            sh tools/release/sig.sh ./x86 macos-x86_64 run
+          fi
+      - name: package
+        run: sh tools/release/package.sh ${{ needs.version.outputs.v }} macos-universal tar.gz dist/flaco
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: out/
+
+  # Linux: static programs (musl, Alpine): no library needed, any distribution. x86-64 plain
+  # and AVX2, ARM64, 32-bit ARM (Raspberry Pi OS and the like), RISC-V 64.
+  linux:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, runner: ubuntu-24.04, platform: linux/amd64, flags: "-O3" }
+          - { name: linux-x64-avx2, runner: ubuntu-24.04, platform: linux/amd64, flags: "-O3 -march=x86-64-v3 -DFLACO_SPLIT=0", avx2: true }
+          - { name: linux-arm64, runner: ubuntu-24.04-arm, platform: linux/arm64, flags: "-O3" }
+          - { name: linux-armv7, runner: ubuntu-24.04, platform: linux/arm/v7, flags: "-O3", qemu: true }
+          - { name: linux-riscv64, runner: ubuntu-24.04, platform: linux/riscv64, flags: "-O3", qemu: true }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: ${{ matrix.qemu }}
+        uses: docker/setup-qemu-action@v3
+      - name: build and test in Alpine
+        run: |
+          docker run --rm --platform ${{ matrix.platform }} -v "$PWD":/src -w /src alpine:3.20 sh -euc '
+            apk add --no-cache build-base cmake python3 samurai >/dev/null
+            mkdir -p dist
+            cc ${{ matrix.flags }} -std=c99 -Wall -Wextra -Werror -DFLACO_THREADS -static -s -Isrc \
+              -o dist/flaco tools/flaco_cli.c src/flaco.c src/flacod.c src/flaco_mt.c -pthread
+            ./dist/flaco --version
+            if [ "${{ matrix.avx2 }}" != true ]; then
+              if [ "${{ matrix.qemu }}" != true ]; then
+                cmake -S . -B build -G Ninja -DCMAKE_C_FLAGS=-Werror && cmake --build build && ctest --test-dir build --output-on-failure
+              fi
+              cmake -DPY=python3 -DSRC=. -DENC=/src/dist/flaco -DVERSION=${{ needs.version.outputs.v }} -DDIR=/src/ut -P cmake/unicode.cmake
+              sh tools/release/sig.sh dist/flaco ${{ matrix.name }} run
+            fi
+            chown -R '"$(id -u):$(id -g)"' dist out build ut 2>/dev/null || true'
+      - name: same bytes (AVX2 build, on this machine if it has AVX2)
+        if: ${{ matrix.avx2 }}
+        run: sh tools/release/sig.sh dist/flaco ${{ matrix.name }} avx2
+      - name: package
+        run: sh tools/release/package.sh ${{ needs.version.outputs.v }} ${{ matrix.name }} tar.gz dist/flaco
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: out/
+
+  # every build wrote the same bytes; the source tarball; checksums; onto the release
+  publish:
+    needs: [version, windows, macos, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: parts
+      - name: same bytes in every build
+        run: |
+          cat parts/*/*.sig | sort -k3,3n -k2,2 > all.sig
+          cat all.sig
+          for l in 0 5 8 10; do
+            [ "$(awk -v l=$l '$3 == l { print $1 }' all.sig | sort -u | wc -l)" = 1 ] || { echo "::error::level $l: the builds wrote different bytes"; exit 1; }
+          done
+          echo "the same bytes at levels 0, 5, 8 and 10 in all $(cut -d' ' -f2 all.sig | sort -u | wc -l) builds that ran"
+      - name: source tarball and checksums
+        run: |
+          v=${{ needs.version.outputs.v }}
+          mkdir -p release
+          cp parts/*/flaco-*.zip parts/*/flaco-*.tar.gz release/
+          git archive --format=tar.gz --prefix=flaco-$v/ -o release/flaco-$v.tar.gz HEAD
+          (cd release && sha256sum flaco-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flaco-${{ needs.version.outputs.v }}-release
+          path: release/
+      - name: attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" release/* --clobber --repo "${{ github.repository }}"

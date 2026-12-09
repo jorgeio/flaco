@@ -19,9 +19,19 @@ int main(int argc, char **argv)
     size_t need = flaco_mem(&c);
     void *mem = malloc(need);
     if (!mem || flaco_init(&e, &c, mem, need, on_write, out)) { fputs("cannot start the encoder\n", stderr); return 1; }
-    uint8_t head[42] = { 'f', 'L', 'a', 'C', 0x80, 0, 0, 34 };   /* marker, then the one metadata block: STREAMINFO, last */
+    uint8_t head[42] = { 'f', 'L', 'a', 'C', 0, 0, 0, 34 };      /* marker, then the STREAMINFO block */
     flaco_streaminfo(&e, head + 8);
     fwrite(head, 1, sizeof head, out);
+    /* the last metadata block: VORBIS_COMMENT with the vendor string (which encoder wrote the
+     * file) and no comments; its lengths are little-endian (RFC 9639 8.6) */
+    static const char vendor[] = FLACO_VENDOR_STRING;
+    const uint32_t vl = sizeof vendor - 1, bl = 4 + vl + 4;
+    const uint8_t vc[8] = { 0x80 | 4, (uint8_t)(bl >> 16), (uint8_t)(bl >> 8), (uint8_t)bl,
+                            (uint8_t)vl, (uint8_t)(vl >> 8), (uint8_t)(vl >> 16), (uint8_t)(vl >> 24) };
+    const uint8_t none[4] = { 0, 0, 0, 0 };                        /* number of comments */
+    fwrite(vc, 1, sizeof vc, out);
+    fwrite(vendor, 1, vl, out);
+    fwrite(none, 1, sizeof none, out);
     static int16_t pcm[2 * FRAMES];
     for (int i = 0; i < FRAMES; i++) {
         double t = (double)i / RATE;

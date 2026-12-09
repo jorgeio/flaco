@@ -29,13 +29,15 @@ unsigned flaco_mt_cpus(void);
  * here and is ignored. */
 size_t flaco_mt_mem(const FlacoConfig *c, unsigned threads);
 
-/* Starts the threads. mem: flaco_mt_mem(c, threads) bytes, which hold everything, *m too.
- * Returns 0 or a negative FLACO_ERR_ (FLACO_ERR_STATE if a thread could not be started).
- * After a 0, flaco_mt_finish() has to be called, whatever happens in between: it ends the threads. */
-int flaco_mt_init(FlacoMt **m, const FlacoConfig *c, unsigned threads, void *mem, size_t mem_bytes, flaco_write_fn write, void *user);
+/* Starts the threads. mem: flaco_mt_mem(c, threads) bytes, which hold everything, *m too. Returns 0
+ * or a negative FLACO_ERR_ (FLACO_ERR_STATE if a thread could not be started). After a 0,
+ * flaco_mt_finish() has to be called, whatever happens in between: it ends the threads. */
+int flaco_mt_init(FlacoMt **m, const FlacoConfig *c, unsigned threads, void *mem, size_t mem_bytes,
+                  flaco_write_fn write, void *user);
 
 /* As Flaco's on_frame: called after each frame, in order, with the write function's `user`. */
-void flaco_mt_on_frame(FlacoMt *m, void (*on_frame)(void *user, uint64_t sample, uint64_t offset, uint32_t samples, uint32_t bytes));
+void flaco_mt_on_frame(FlacoMt *m, void (*on_frame)(void *user, uint64_t sample, uint64_t offset,
+                                                    uint32_t samples, uint32_t bytes));
 
 /* As flaco_streaminfo: before the first frame, and again after flaco_mt_finish. */
 void flaco_mt_streaminfo(const FlacoMt *m, uint8_t out[34]);

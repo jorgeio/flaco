@@ -30,8 +30,8 @@
 
 #define FLACOD_VERSION_MAJOR 0
 #define FLACOD_VERSION_MINOR 1
-#define FLACOD_VERSION_PATCH 0
-#define FLACOD_VERSION "0.1.0"
+#define FLACOD_VERSION_PATCH 1
+#define FLACOD_VERSION "0.1.1"
 /* Until 1.0 a minor version may change the interface; from 1.0 on, only a major one does. */
 
 #ifndef FLACOD_MAX_CHANNELS
@@ -61,18 +61,18 @@ typedef uint32_t flacod_cache_t;
 
 enum {
     FLACOD_OK = 0,
-    FLACOD_ERR_ARG = -1,       /* a bad argument, or a call out of order */
-    FLACOD_ERR_IO = -2,        /* the input could not be read or positioned */
-    FLACOD_ERR_FORMAT = -3,    /* not a FLAC stream, or one this build cannot decode (channels) */
-    FLACOD_ERR_MEM = -4,       /* less memory than flacod_mem() asked for */
-    FLACOD_ERR_FRAME = -5,     /* a damaged frame: skipped; the next call goes on at the next one */
-    FLACOD_ERR_CRC = -6,       /* (FLACOD_CRC) a frame whose CRC-16 is wrong: skipped likewise */
-    FLACOD_ERR_MD5 = -7        /* (FLACOD_MD5) the end: the audio's MD5 differs from STREAMINFO's */
+    FLACOD_ERR_ARG = -1,    /* a bad argument, or a call out of order */
+    FLACOD_ERR_IO = -2,     /* the input could not be read or positioned */
+    FLACOD_ERR_FORMAT = -3, /* not a FLAC stream, or one this build cannot decode (channels) */
+    FLACOD_ERR_MEM = -4,    /* less memory than flacod_mem() asked for */
+    FLACOD_ERR_FRAME = -5,  /* a damaged frame: skipped; the next call goes on at the next one */
+    FLACOD_ERR_CRC = -6,    /* (FLACOD_CRC) a frame whose CRC-16 is wrong: skipped likewise */
+    FLACOD_ERR_MD5 = -7     /* (FLACOD_MD5) the end: the audio's MD5 differs from STREAMINFO's */
 };
 
 enum {
-    FLACOD_CRC = 1,            /* check each frame's CRC-16 (the header's CRC-8 is always checked) */
-    FLACOD_MD5 = 2             /* hash the decoded audio and compare with STREAMINFO at the end */
+    FLACOD_CRC = 1, /* check each frame's CRC-16 (the header's CRC-8 is always checked) */
+    FLACOD_MD5 = 2  /* hash the decoded audio and compare with STREAMINFO at the end */
 };
 
 /* Input. read: up to n bytes into buf; returns the count, 0 at the end (or on an error). seek:
@@ -90,20 +90,25 @@ typedef struct {
  * included). type: 0 STREAMINFO, 1 PADDING, 2 APPLICATION, 3 SEEKTABLE, 4 VORBIS_COMMENT,
  * 5 CUESHEET, 6 PICTURE. Pieces are at most FLACOD_READ_BUF bytes (a whole block at once
  * with flacod_open_mem). */
-typedef void (*flacod_meta_fn)(void *user, unsigned type, uint32_t length, uint32_t at, const uint8_t *data, size_t n);
+typedef void (*flacod_meta_fn)(void *user, unsigned type, uint32_t length, uint32_t at,
+                               const uint8_t *data, size_t n);
 
 typedef struct {
-    uint32_t rate;             /* Hz */
-    uint8_t channels;          /* 1..8 */
-    uint8_t bits;              /* 4..32 bits per sample */
-    uint16_t min_block, max_block;     /* samples per channel in a frame */
-    uint32_t min_frame, max_frame;     /* bytes in a frame, 0: not known */
-    uint64_t total;            /* samples per channel, 0: not known */
-    uint8_t md5[16];           /* of the audio; all zero: not known */
-    uint64_t first_frame;      /* byte offset of the first frame in the input */
+    uint32_t rate;                 /* Hz */
+    uint8_t channels;              /* 1..8 */
+    uint8_t bits;                  /* 4..32 bits per sample */
+    uint16_t min_block, max_block; /* samples per channel in a frame */
+    uint32_t min_frame, max_frame; /* bytes in a frame, 0: not known */
+    uint64_t total;                /* samples per channel, 0: not known */
+    uint8_t md5[16];               /* of the audio; all zero: not known */
+    uint64_t first_frame;          /* byte offset of the first frame in the input */
 } FlacodInfo;
 
-typedef struct { uint32_t a, b, c, d, n; uint64_t bytes; uint8_t buf[64]; } FlacodMd5;
+typedef struct {
+    uint32_t a, b, c, d, n;
+    uint64_t bytes;
+    uint8_t buf[64];
+} FlacodMd5;
 
 typedef struct Flacod {
     FlacodInfo info;
@@ -117,23 +122,23 @@ typedef struct Flacod {
     /* the rest is the decoder's own */
     FlacodIo io;
     unsigned flags;
-    const uint8_t *p, *end;            /* bytes not yet in the bit cache */
+    const uint8_t *p, *end; /* bytes not yet in the bit cache */
     flacod_cache_t cache;
     int bits;
-    uint32_t pad;                      /* zero bytes fed in after the end of the input */
+    uint32_t pad; /* zero bytes fed in after the end of the input */
     bool eof, started, mem_input, md5_done;
-    uint64_t buf_off;                  /* input offset of buf[0] (or of the memory input) */
+    uint64_t buf_off; /* input offset of buf[0] (or of the memory input) */
     const uint8_t *buf;
     int32_t *block[FLACOD_MAX_CHANNELS];
-    uint32_t room;                     /* samples each block[] holds */
-    uint64_t next;                     /* sample number after the last frame returned */
-    uint64_t seek_to;                  /* after a seek: frames end before this are dropped */
+    uint32_t room;    /* samples each block[] holds */
+    uint64_t next;    /* sample number after the last frame returned */
+    uint64_t seek_to; /* after a seek: frames end before this are dropped */
     bool seeking;
 #if FLACOD_CHECKS
-    uint16_t crc;                      /* CRC-16 of the frame so far */
+    uint16_t crc; /* CRC-16 of the frame so far */
     bool crc_on, in_frame;
-    uint64_t crc_from;                 /* input offset the CRC has reached */
-    uint8_t tail[24];                  /* bytes of an earlier buffer not yet in the CRC */
+    uint64_t crc_from; /* input offset the CRC has reached */
+    uint8_t tail[24];  /* bytes of an earlier buffer not yet in the CRC */
     uint32_t tail_n;
     uint64_t tail_off;
     FlacodMd5 md5;
@@ -145,7 +150,8 @@ typedef struct Flacod {
  * meta may be null. Returns FLACOD_OK or an error. */
 int flacod_open(Flacod *d, const FlacodIo *io, unsigned flags, flacod_meta_fn meta);
 /* The same over a whole stream in memory (kept by the caller while decoding; nothing copied). */
-int flacod_open_mem(Flacod *d, const uint8_t *data, size_t n, unsigned flags, flacod_meta_fn meta, void *user);
+int flacod_open_mem(Flacod *d, const uint8_t *data, size_t n, unsigned flags, flacod_meta_fn meta,
+                    void *user);
 
 /* Bytes of sample memory a stream needs: 4 * channels * max_block (twice that for 32-bit
  * stereo, whose side channel has 33 bits). 0 if the stream cannot be decoded by this build. */
